@@ -198,7 +198,9 @@ fn successful_run_has_one_delivered_response_and_replays() {
             .count(),
         1
     );
-    assert!(h.run(&["replay", p.to_str().unwrap()], "").status.success());
+    let replay = h.run(&["replay", p.to_str().unwrap()], "");
+    assert!(replay.status.success());
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("recorded cost: unavailable"));
 }
 #[test]
 fn strict_floor_failure_and_late_budget_failure_release_no_answer() {

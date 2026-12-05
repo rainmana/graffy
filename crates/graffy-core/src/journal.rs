@@ -258,6 +258,18 @@ pub struct RunSummary {
     pub total_usd: f64,
 }
 
+/// Journals use zero when a provider supplies no price. Only a positive
+/// recorded amount can be displayed as a monetary value.
+pub fn format_recorded_usd(usd: f64) -> String {
+    if !usd.is_finite() || usd <= 0.0 {
+        "unavailable".to_owned()
+    } else if usd < 0.0001 {
+        "<$0.0001".to_owned()
+    } else {
+        format!("${usd:.4}")
+    }
+}
+
 /// Fold a journal stream into a [`RunSummary`].
 pub fn summarize(events: &[wire::RunEvent]) -> RunSummary {
     let mut s = RunSummary {
@@ -297,6 +309,16 @@ pub fn summarize(events: &[wire::RunEvent]) -> RunSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_cost_distinguishes_missing_prices_and_small_charges() {
+        for missing in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(format_recorded_usd(missing), "unavailable");
+        }
+        assert_eq!(format_recorded_usd(0.00001), "<$0.0001");
+        assert_eq!(format_recorded_usd(0.0001), "$0.0001");
+        assert_eq!(format_recorded_usd(1.25), "$1.2500");
+    }
 
     fn temp_journal_path(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

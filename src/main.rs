@@ -14,7 +14,9 @@ use clap::{Parser, Subcommand};
 
 use graffy_core::exec::ToolInvoker;
 use graffy_core::exec::{ApprovalHandler, ApprovalOutcome, ModelInvoker, OfflineEcho, RunOutcome};
-use graffy_core::journal::{JournalReader, JournalWriter, event_kind, summarize, wire};
+use graffy_core::journal::{
+    JournalReader, JournalWriter, event_kind, format_recorded_usd, summarize, wire,
+};
 use graffy_core::spec::GraphSpec;
 use graffy_mcp::{LiveServer, RegistryToolInvoker, ServerBinding};
 use graffy_memory::{McpServerRecord, RunRecord, Store};
@@ -484,8 +486,10 @@ fn cmd_metrics(dir: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
         aggregate.runs, aggregate.runs_by_status
     );
     println!(
-        "  tokens       : {} in / {} out   cost: ${:.4}",
-        aggregate.input_tokens, aggregate.output_tokens, aggregate.cost_usd
+        "  tokens       : {} in / {} out   recorded cost: {}",
+        aggregate.input_tokens,
+        aggregate.output_tokens,
+        format_recorded_usd(aggregate.cost_usd)
     );
     println!(
         "  model calls  : {} · tool calls {} · IUs {}",
@@ -1146,8 +1150,11 @@ async fn report_outcome(
             )?;
             writeln!(
                 output,
-                "tokens  : {} in / {} out   cost: unavailable (pricing not configured)   wall: {}ms",
-                outcome.input_tokens, outcome.output_tokens, outcome.duration_ms
+                "tokens  : {} in / {} out   recorded cost: {}   wall: {}ms",
+                outcome.input_tokens,
+                outcome.output_tokens,
+                format_recorded_usd(outcome.total_usd),
+                outcome.duration_ms
             )?;
             for note in &outcome.notes {
                 writeln!(output, "note    : {note}")?;
@@ -2331,8 +2338,10 @@ fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
         summary.routing_decisions
     );
     println!(
-        "tokens   : {} in / {} out   cost: ${:.4}",
-        summary.total_input_tokens, summary.total_output_tokens, summary.total_usd
+        "tokens   : {} in / {} out   recorded cost: {}",
+        summary.total_input_tokens,
+        summary.total_output_tokens,
+        format_recorded_usd(summary.total_usd)
     );
     println!("node states:");
     for (node, state) in &summary.node_states {

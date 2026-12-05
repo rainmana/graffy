@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use graffy_core::journal::wire;
+use graffy_core::journal::{format_recorded_usd, wire};
 use graffy_core::spec::GraphSpec;
 use graffy_proto::journal::v1::run_event::Event;
 use graffy_proto::mcw::v1 as mcw;
@@ -170,7 +170,11 @@ impl AppState {
                     vec![
                         format!("target   : {}:{}", c.provider, c.model),
                         format!("tokens   : {} in / {} out", c.input_tokens, c.output_tokens),
-                        format!("latency  : {}ms   cost: ${:.4}", c.latency_ms, c.cost_usd),
+                        format!(
+                            "latency  : {}ms   recorded cost: {}",
+                            c.latency_ms,
+                            format_recorded_usd(c.cost_usd)
+                        ),
                         format!(
                             "req sha  : {}",
                             &c.request_sha256.chars().take(12).collect::<String>()
@@ -323,8 +327,10 @@ impl AppState {
                 self.feed(
                     seq,
                     format!(
-                        "budget checkpoint: {} tok / ${:.4} / {:.1}s",
-                        b.tokens_spent, b.usd_spent, b.seconds_spent
+                        "budget checkpoint: {} tok / cost {} / {:.1}s",
+                        b.tokens_spent,
+                        format_recorded_usd(b.usd_spent),
+                        b.seconds_spent
                     ),
                 );
             }

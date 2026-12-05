@@ -475,8 +475,10 @@ fn draw_header(f: &mut Frame, app: &AppState, area: Rect) {
             },
         ),
         Span::raw(format!(
-            " · {}⇢{} tok · ${:.4}",
-            app.input_tokens, app.output_tokens, app.total_usd
+            " · {}⇢{} tok · cost {}",
+            app.input_tokens,
+            app.output_tokens,
+            graffy_core::journal::format_recorded_usd(app.total_usd)
         )),
         if app.max_escalation > 0 {
             Span::styled(
