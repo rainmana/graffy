@@ -167,6 +167,7 @@ Graphs without `route_on` — including everything graffy generates — are neve
 | `GRAFFY_ROUTER_MIN_CONFIDENCE` | Required. A number from 0 to 1; a pick the model reports below it is not followed |
 | `GRAFFY_DECIDER_MODEL` | Optional. A model name the service accepts |
 | `GRAFFY_DECIDER_API_KEY` | Optional. Sent as a Bearer token |
+| `GRAFFY_DECIDER_TIMEOUT_SECS` | Optional. Positive whole seconds for the entire HTTP request. When unset, the routing graph alone sets the deadline (30 seconds in the shipped graph). |
 
 - **Your messages are sent to that endpoint.** The chat says which one before anything is sent. `/chat <text>` keeps a message out of routing.
 - The confidence is the model's own report, journaled as such with the answering model, the endpoint, and your threshold. It is not a graffy measurement, and a routing choice is not evidence the graph was right.

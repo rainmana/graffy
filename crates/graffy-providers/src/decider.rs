@@ -38,11 +38,21 @@ fn env(name: &str) -> Option<String> {
 }
 
 impl HttpDecider {
+    /// Build from explicit arguments with the original 30-second request timeout.
     /// `base_url` is the service root, e.g. `https://api.typesafe.ai`.
     pub fn new(
         base_url: &str,
         model: Option<String>,
         key: Option<String>,
+    ) -> Result<Self, DeciderError> {
+        Self::build(base_url, model, key, Some(Duration::from_secs(30)))
+    }
+
+    fn build(
+        base_url: &str,
+        model: Option<String>,
+        key: Option<String>,
+        timeout: Option<Duration>,
     ) -> Result<Self, DeciderError> {
         // Parse, never split by hand: `http://localhost:pw@example.com` has
         // the host example.com, and must not pass for this machine.
@@ -82,8 +92,11 @@ impl HttpDecider {
         };
         let path = format!("{}/v1/systemone", url.path().trim_end_matches('/'));
         url.set_path(&path);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+        let mut builder = reqwest::Client::builder();
+        if let Some(timeout) = timeout {
+            builder = builder.timeout(timeout);
+        }
+        let client = builder
             .build()
             .map_err(|err| DeciderError(format!("cannot build HTTP client: {err}")))?;
         Ok(Self {
@@ -101,8 +114,8 @@ impl HttpDecider {
         self
     }
 
-    /// Build from `GRAFFY_DECIDER_URL`, `GRAFFY_DECIDER_MODEL` and
-    /// `GRAFFY_DECIDER_API_KEY`. A missing URL is an error, never a default.
+    /// Build from the configured URL, model, key and optional HTTP deadline.
+    /// An unset `GRAFFY_DECIDER_TIMEOUT_SECS` leaves timing to the routing graph.
     pub fn from_env() -> Result<Self, DeciderError> {
         let url = env("GRAFFY_DECIDER_URL").ok_or_else(|| {
             DeciderError(
@@ -111,10 +124,21 @@ impl HttpDecider {
                     .into(),
             )
         })?;
-        Self::new(
+        let timeout = std::env::var_os("GRAFFY_DECIDER_TIMEOUT_SECS")
+            .map(|raw| {
+                raw.to_str()
+                    .and_then(|s| s.trim().parse::<std::num::NonZeroU64>().ok())
+                    .map(|seconds| Duration::from_secs(seconds.get()))
+                    .ok_or_else(|| DeciderError(
+                        "GRAFFY_DECIDER_TIMEOUT_SECS must be a positive whole number of seconds".into(),
+                    ))
+            })
+            .transpose()?;
+        Self::build(
             &url,
             env("GRAFFY_DECIDER_MODEL"),
             env("GRAFFY_DECIDER_API_KEY"),
+            timeout,
         )
     }
 }
@@ -149,18 +173,26 @@ impl Decider for HttpDecider {
         let response = request
             .send()
             .await
-            .map_err(|err| DeciderError(format!("request failed: {err}")))?;
+            .map_err(|err| http_error("request failed", err))?;
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|err| DeciderError(format!("unreadable response: {err}")))?;
+            .map_err(|err| http_error("unreadable response", err))?;
         let latency_ms = started.elapsed().as_millis() as u64;
         if !status.is_success() {
             let detail: String = text.chars().take(300).collect();
             return Err(DeciderError(format!("HTTP {status}: {detail}")));
         }
         parse_answer(&text, latency_ms)
+    }
+}
+
+fn http_error(stage: &str, err: reqwest::Error) -> DeciderError {
+    if err.is_timeout() {
+        DeciderError(format!("{stage}: decider HTTP request timed out"))
+    } else {
+        DeciderError(format!("{stage}: {err}"))
     }
 }
 

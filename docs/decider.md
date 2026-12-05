@@ -89,6 +89,28 @@ about 95% of the time. That claim is theirs, about their tasks.
 
 A higher number means fewer messages are routed and fewer are routed wrongly.
 
+### Set a request timeout
+
+`GRAFFY_DECIDER_TIMEOUT_SECS` accepts a positive whole number of seconds.
+It covers connecting, sending the message and reading the complete response.
+Leave it unset to use the routing graph's budget alone. An empty or invalid
+value stops decider chat at startup and appears in `graffy doctor`.
+
+The shipped routing graph allows 30 seconds for the entire run. To give a
+slow local decider 45 seconds, export the router into your project directory:
+
+```console
+$ graffy graph export graffy.builtin.router --out graffy.builtin.router
+```
+
+In the exported file, set `max_seconds = 60` under `[policy.budget]`. Start
+chat in the same directory so it loads that file. The graph can then spend
+up to 45 seconds on HTTP within its 60-second run budget.
+
+```console
+$ GRAFFY_DECIDER_TIMEOUT_SECS=45 graffy chat --route=decider
+```
+
 ## 4. Check, then chat
 
 ```console

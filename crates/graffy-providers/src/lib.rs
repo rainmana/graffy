@@ -87,11 +87,12 @@ pub struct TierBinding {
 /// Parse `GRAFFY_MODEL_<TIER>=provider:model` bindings from the environment.
 pub fn bindings_from_env() -> HashMap<String, TierBinding> {
     let mut bindings = HashMap::new();
-    for (key, value) in std::env::vars() {
+    for (key, value) in std::env::vars_os() {
+        let Some(key) = key.to_str() else { continue };
         let Some(tier) = key.strip_prefix("GRAFFY_MODEL_") else {
             continue;
         };
-        let Some((provider_raw, model)) = value.split_once(':') else {
+        let Some((provider_raw, model)) = value.to_str().and_then(|v| v.split_once(':')) else {
             tracing::warn!(%key, "ignoring malformed binding (want provider:model)");
             continue;
         };

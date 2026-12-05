@@ -9,6 +9,7 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 use wire::run_event::Event;
 
@@ -32,6 +33,7 @@ impl Sandbox {
             // The decider is configured only by what a test passes in.
             .env_remove("GRAFFY_DECIDER_URL")
             .env_remove("GRAFFY_DECIDER_MODEL")
+            .env_remove("GRAFFY_DECIDER_TIMEOUT_SECS")
             .env_remove("GRAFFY_DECIDER_API_KEY")
             .env_remove("GRAFFY_ROUTER_MIN_CONFIDENCE")
             // So is the context limit: unset, the graph's budget decides.
@@ -557,7 +559,7 @@ fn routed_chat_runs_the_router_as_its_own_journaled_run() {
 
 /// A local stand-in for a decision-model server: answers every
 /// `POST /v1/systemone` with the same choice. Returns its base URL.
-fn decider_fixture(choice: &'static str, confidence: f64) -> String {
+fn decider_fixture(choice: &'static str, confidence: f64, body_delay: Duration) -> String {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -590,10 +592,12 @@ fn decider_fixture(choice: &'static str, confidence: f64) -> String {
             );
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
             )
             .ok();
+            std::thread::sleep(body_delay);
+            stream.write_all(body.as_bytes()).ok();
         }
     });
     url
@@ -606,7 +610,7 @@ fn decider_routing_follows_the_model_only_above_the_configured_threshold() {
     let message = "Should I rent or buy a flat?\n";
 
     let h = Sandbox::new();
-    let url = decider_fixture(DECISION, 0.97);
+    let url = decider_fixture(DECISION, 0.97, Duration::ZERO);
     let env = [
         ("GRAFFY_DECIDER_URL", url.as_str()),
         ("GRAFFY_ROUTER_MIN_CONFIDENCE", "0.9"),
@@ -657,7 +661,7 @@ fn decider_routing_refuses_to_start_on_guessed_or_missing_configuration() {
     assert!(err(&none).contains("GRAFFY_DECIDER_URL is not set"));
 
     // No threshold: graffy ships no default.
-    let url = decider_fixture("graffy.builtin.conversation", 0.5);
+    let url = decider_fixture("graffy.builtin.conversation", 0.5, Duration::ZERO);
     let no_threshold = h.chat_env(
         &["--route=decider"],
         "hi\n",
@@ -680,6 +684,80 @@ fn decider_routing_refuses_to_start_on_guessed_or_missing_configuration() {
             .iter()
             .all(|(m, _)| m.run_kind == wire::RunKind::Routing as i32)
     );
+}
+
+#[test]
+fn decider_timeout_covers_the_response_body() {
+    let url = decider_fixture("graffy.builtin.conversation", 0.99, Duration::from_secs(2));
+    let route = |home: &Sandbox, seconds: &str| {
+        home.chat_env(
+            &["--route=decider"],
+            "Hello\n",
+            &[
+                ("GRAFFY_DECIDER_URL", &url),
+                ("GRAFFY_ROUTER_MIN_CONFIDENCE", "0.9"),
+                ("GRAFFY_DECIDER_TIMEOUT_SECS", seconds),
+            ],
+        )
+    };
+
+    let home = Sandbox::new();
+    let timed_out = route(&home, "1");
+    assert!(!timed_out.status.success());
+    let runs = home.runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].0.run_kind, wire::RunKind::Routing as i32);
+    assert!(runs[0].1.iter().any(|event| matches!(&event.event,
+        Some(Event::NodeTransition(t)) if t.note.contains("decider HTTP request timed out"))));
+
+    let completed = route(&Sandbox::new(), "10");
+    assert!(completed.status.success(), "{}", err(&completed));
+    assert!(out(&completed).contains("reviewed response"));
+}
+
+#[test]
+fn decider_rejects_invalid_timeouts_before_routing() {
+    let home = Sandbox::new();
+    for invalid in ["", "0", "-1", "1.5", "soon", "18446744073709551616"] {
+        let output = home.chat_env(
+            &["--route=decider"],
+            "Hello\n",
+            &[
+                ("GRAFFY_DECIDER_URL", "http://127.0.0.1:9"),
+                ("GRAFFY_ROUTER_MIN_CONFIDENCE", "0.9"),
+                ("GRAFFY_DECIDER_TIMEOUT_SECS", invalid),
+            ],
+        );
+        assert!(!output.status.success(), "accepted {invalid:?}");
+        assert!(
+            err(&output).contains("GRAFFY_DECIDER_TIMEOUT_SECS must be a positive whole number"),
+            "{}",
+            err(&output)
+        );
+    }
+    assert!(home.runs().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_reports_a_non_utf8_decider_timeout() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = Sandbox::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_graffy"))
+        .arg("doctor")
+        .env("GRAFFY_HOME", &home.0)
+        .env_remove("GRAFFY_DATA_DIR")
+        .env("GRAFFY_DECIDER_URL", "http://127.0.0.1:9")
+        .env("GRAFFY_ROUTER_MIN_CONFIDENCE", "0.9")
+        .env(
+            "GRAFFY_DECIDER_TIMEOUT_SECS",
+            std::ffi::OsStr::from_bytes(&[0xff]),
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(out(&output).contains("not usable: --route=decider: GRAFFY_DECIDER_TIMEOUT_SECS"));
 }
 
 /// The text a draft node was sent, recovered from the offline echo's answer.

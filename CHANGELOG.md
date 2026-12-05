@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Decider chat accepts an optional HTTP deadline in `GRAFFY_DECIDER_TIMEOUT_SECS`.
+  When unset, the routing graph's existing run budget sets the deadline (#38).
+
 - The local registry and run index use write-ahead logging. Other Graffy
   processes can read committed records during a write, and competing writes
   wait up to two seconds for a lock (#36).
