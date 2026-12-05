@@ -13,7 +13,7 @@ graffy-proto.workspace = true
 libsql.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 graffy-graphs.workspace = true
-tokio.workspace = true

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The local registry and run index use write-ahead logging. Other Graffy
+  processes can read committed records during a write, and competing writes
+  wait up to two seconds for a lock (#36).
+
 - Conversation graphs can ground a turn in one registered read-only MCP tool
   using `GRAFFY_RESEARCH_TOOL=server/tool`. The draft and review share the
   returned evidence, and the journal links it to the exact tool call.
