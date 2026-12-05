@@ -19,6 +19,7 @@
 //! all behind migrations (`meta.schema_version`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -40,12 +41,15 @@ pub enum MemoryError {
     Spec(#[from] SpecError),
     #[error(transparent)]
     Compile(#[from] CompileError),
+    #[error("could not enable WAL for the store: libSQL returned journal mode {0}")]
+    JournalMode(String),
     #[error("store corruption: {0}")]
     Corrupt(String),
 }
 
-/// Schema v1 — every statement idempotent; `meta.schema_version` gates
-/// future migrations.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Keep these idempotent schema declarations free of writes on a current store.
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -104,8 +108,6 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
   usage_knowledge TEXT NOT NULL DEFAULT '',
   added_at       INTEGER NOT NULL
 );
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1');
-INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3');
 "#;
 
 /// An installed graph, as stored.
@@ -171,6 +173,35 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// SQLite can return BUSY without calling its busy handler when two first
+/// openers both need to upgrade a read lock to change the journal mode.
+/// Drop the statement before retrying so the other opener can finish.
+async fn enable_wal(conn: &libsql::Connection) -> Result<(), MemoryError> {
+    use tokio::time::{Instant, sleep_until};
+
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        let mode = async {
+            let mut rows = conn.query("PRAGMA journal_mode=WAL", ()).await?;
+            rows.next()
+                .await?
+                .ok_or(libsql::Error::QueryReturnedNoRows)?
+                .get::<String>(0)
+        }
+        .await;
+        match mode {
+            Ok(mode) if mode == "wal" => return Ok(()),
+            Ok(mode) => return Err(MemoryError::JournalMode(mode)),
+            Err(libsql::Error::SqliteFailure(code, _))
+                if code & 0xff == libsql::ffi::SQLITE_BUSY && Instant::now() < deadline =>
+            {
+                sleep_until(deadline.min(Instant::now() + Duration::from_millis(20))).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
 impl Store {
     /// Open (creating and migrating as needed) the store at `path`.
     pub async fn open(path: &Path) -> Result<Self, MemoryError> {
@@ -181,18 +212,48 @@ impl Store {
         }
         let db = libsql::Builder::new_local(path).build().await?;
         let conn = db.connect()?;
+        if !path.as_os_str().is_empty() && path != Path::new(":memory:") {
+            enable_wal(&conn).await?;
+        }
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch(SCHEMA_V1).await?;
-        // v2 -> v3 column-probe migration: CREATE IF NOT EXISTS leaves old
-        // tables untouched, so probe for the column and add it when missing.
-        let probe = conn
-            .query("SELECT usage_knowledge FROM mcp_servers LIMIT 1", ())
-            .await;
-        if probe.is_err() {
-            conn.execute(
-                "ALTER TABLE mcp_servers ADD COLUMN usage_knowledge TEXT NOT NULL DEFAULT ''",
+        // Older Graffy versions wrote version 3 before adding the column.
+        // Check both so an interrupted upgrade can finish on the next open.
+        let current_schema = "SELECT 1 FROM meta WHERE key='schema_version' AND value='3'
+            AND EXISTS (SELECT 1 FROM pragma_table_info('mcp_servers') WHERE name='usage_knowledge')";
+        let current = conn
+            .query(current_schema, ())
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !current {
+            let tx = conn
+                .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+                .await?;
+            // A concurrent opener may have migrated while we waited for the lock.
+            let has_column = tx
+                .query(
+                    "SELECT 1 FROM pragma_table_info('mcp_servers') WHERE name='usage_knowledge'",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .is_some();
+            if !has_column {
+                tx.execute(
+                    "ALTER TABLE mcp_servers ADD COLUMN usage_knowledge TEXT NOT NULL DEFAULT ''",
+                    (),
+                )
+                .await?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3')",
                 (),
             )
             .await?;
+            tx.commit().await?;
         }
         Ok(Self {
             _db: db,
@@ -545,6 +606,125 @@ mod tests {
         ))
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_stores_read_during_a_write_and_wait_to_write() {
+        let path = temp_db("contention");
+        let first = Store::open(&path).await.unwrap();
+        let tx = first
+            .conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        tx.execute("INSERT INTO meta VALUES ('uncommitted', 'test')", ())
+            .await
+            .unwrap();
+
+        // A new browser must be able to open and read an already initialized
+        // database before the writer commits. Its own writes must wait.
+        let second = Store::open(&path).await.unwrap();
+        assert!(second.list_graphs().await.unwrap().is_empty());
+        let mut rows = second
+            .conn
+            .query("SELECT value FROM meta WHERE key='uncommitted'", ())
+            .await
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+        drop(rows);
+        let (started, writing) = tokio::sync::oneshot::channel();
+        let mut writer = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(async move {
+                started.send(()).unwrap();
+                second
+                    .register_graph(graffy_graphs::DEFAULT_CONVERSATION_TOML, "test")
+                    .await
+            })
+        });
+        writing.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut writer)
+                .await
+                .is_err(),
+            "the second writer must wait for the transaction"
+        );
+        tx.commit().await.unwrap();
+        let graph = writer.await.unwrap().unwrap();
+        assert!(first.get_graph(&graph.id).await.unwrap().is_some());
+        drop(first);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_open_upgrades_a_legacy_file_and_preserves_its_rows() {
+        let path = temp_db("concurrent-upgrade");
+        let db = libsql::Builder::new_local(&path).build().await.unwrap();
+        let legacy = db.connect().unwrap();
+        // Reproduce an older store that stamped version 3 before its ALTER.
+        let old_schema = SCHEMA_V1.replace("  usage_knowledge TEXT NOT NULL DEFAULT '',", "");
+        legacy.execute_batch(&old_schema).await.unwrap();
+        legacy.execute_batch("INSERT INTO meta VALUES ('schema_version', '3');
+            INSERT INTO mcp_servers (name, transport, command, added_at) VALUES ('legacy', 'stdio', 'test', 0);").await.unwrap();
+        assert!(
+            legacy
+                .query(
+                    "SELECT 1 FROM pragma_table_info('mcp_servers') WHERE name='usage_knowledge'",
+                    ()
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(legacy);
+        drop(db);
+
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
+        let mut openers = Vec::new();
+        for id in 0..4 {
+            let (path, barrier) = (path.clone(), barrier.clone());
+            openers.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let store = Store::open(&path).await.unwrap();
+                let mode = store
+                    .conn
+                    .query("PRAGMA journal_mode", ())
+                    .await
+                    .unwrap()
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<String>(0)
+                    .unwrap();
+                assert_eq!(mode, "wal");
+                let timeout = store
+                    .conn
+                    .query("PRAGMA busy_timeout", ())
+                    .await
+                    .unwrap()
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<i64>(0)
+                    .unwrap();
+                assert_eq!(timeout, BUSY_TIMEOUT.as_millis() as i64);
+                let mut record = store.get_mcp_server("legacy").await.unwrap().unwrap();
+                assert_eq!(record.usage_knowledge, "");
+                record.name = format!("writer-{id}");
+                store.add_mcp_server(&record).await.unwrap();
+            }));
+        }
+        for opener in openers {
+            opener.await.unwrap();
+        }
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(store.list_mcp_servers().await.unwrap().len(), 5);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[tokio::test]
     async fn register_list_get_roundtrip_with_validation() {
         let path = temp_db("roundtrip");
@@ -589,6 +769,7 @@ mod tests {
             store.register_graph(bad, "imported").await,
             Err(MemoryError::Compile(CompileError::UnguardedCycle))
         ));
+        drop(store);
         std::fs::remove_file(&path).ok();
     }
 
@@ -603,6 +784,7 @@ mod tests {
         let second = store.seed_builtins(&builtins).await.unwrap();
         assert_eq!(second, 0, "unchanged built-ins must not reseed");
         assert_eq!(store.list_graphs().await.unwrap().len(), builtins.len());
+        drop(store);
         std::fs::remove_file(&path).ok();
     }
 
@@ -631,6 +813,7 @@ mod tests {
         assert_eq!(fetched.role_default, "evidence");
         assert_eq!(fetched.usage_knowledge, "fixture knowledge");
         assert!(store.get_mcp_server("ghost").await.unwrap().is_none());
+        drop(store);
         std::fs::remove_file(&path).ok();
     }
 
@@ -683,6 +866,7 @@ mod tests {
 
         let (graphs, runs, events) = store.stats().await.unwrap();
         assert_eq!((graphs, runs, events), (0, 1, 2));
+        drop(store);
         std::fs::remove_file(&path).ok();
     }
 }
