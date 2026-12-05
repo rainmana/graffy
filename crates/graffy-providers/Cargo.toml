@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 graffy-core.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
 rig-core.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true

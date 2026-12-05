@@ -134,7 +134,7 @@ Inside a chat:
 | `/quit` or end-of-input | Leaves |
 | `Ctrl-C` | Stops the running turn; when idle, leaves |
 
-Step progress is written to stderr in plain chat, so stdout holds only the conversation.
+During a model call, chat and run show the step, elapsed seconds, and the number of text bytes received so far. The decision-model router shows elapsed time while it waits for its single reply. Plain terminals print progress to stderr. The answer appears after the graph releases it.
 
 ### Routing messages onto graphs
 

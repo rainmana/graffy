@@ -282,6 +282,11 @@ pub struct ModelResponse {
 pub trait ModelInvoker: Send + Sync {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError>;
 
+    /// Whether this invoker consumes provider responses as a stream.
+    fn streams_responses(&self) -> bool {
+        false
+    }
+
     /// Candidate model identifiers for a tier (journaled in RoutingDecision).
     fn tier_candidates(&self, _tier: &str) -> Vec<String> {
         Vec::new()
@@ -628,7 +633,7 @@ impl NodeCtx<'_> {
             output_tokens: response.output_tokens,
             cost_usd: response.cost_usd,
             latency_ms,
-            streamed: false,
+            streamed: self.invoker.streams_responses(),
             request_sha256,
         }));
         Ok(response)

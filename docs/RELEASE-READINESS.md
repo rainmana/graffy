@@ -75,7 +75,7 @@ the interfaces; desktop/web is tabled indefinitely. See [ADR-0010](adr/0010-chat
 | --- | --- | --- |
 | Execution | TOML parser, topology compiler, guarded cycles, visit caps, model/tool/approval traits, tier escalation, per-run budgets | Serial queue; richer branch/join semantics, hard deadlines, and cancellation need attention before more elaborate generated graphs |
 | Journals | Protobuf event stream, live event tap, replay, hashes, run/session/attempt identities | Replay inspects events; it does not resume execution. Exact TOML snapshots are not embedded in journals |
-| Providers | Anthropic, OpenAI, OpenRouter, Venice, Ollama through environment-bound tiers | Complete responses, not token streaming; USD costs remain zero |
+| Providers | Streaming model calls through environment-bound Anthropic, OpenAI, OpenRouter, Venice and Ollama tiers | Live views show elapsed time and received text bytes. The graph releases the final answer after review. USD costs remain zero |
 | MCP | Stdio discovery, usage interview, tool facade graphs, conservative approval gates, real protocol fixture tests | No HTTP transport; stored command arguments lose complex quoting; approval payload needs improvement |
 | Graph creation | Four built-ins, registry import/export, skill/prompt graphification, guided and collaborative review | Graphify wraps a fixed floor; model-assisted decomposition and structural editing are future work |
 | TUI | Journal browser, live run view, step inspector, graph review, approval modal | No chat; `--session` and retries are explicitly unavailable in live TUI mode |

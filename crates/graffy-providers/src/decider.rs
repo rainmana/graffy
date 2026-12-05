@@ -20,10 +20,12 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use graffy_core::progress::ModelProgress;
 use graffy_core::route::{Decider, DeciderAnswer, DeciderError};
 
 /// A decision model reached over HTTP.
 pub struct HttpDecider {
+    progress: ModelProgress,
     client: reqwest::Client,
     url: String,
     endpoint: String,
@@ -85,12 +87,18 @@ impl HttpDecider {
             .build()
             .map_err(|err| DeciderError(format!("cannot build HTTP client: {err}")))?;
         Ok(Self {
+            progress: ModelProgress::default(),
             client,
             url: url.into(),
             endpoint,
             model,
             key,
         })
+    }
+
+    pub fn with_progress(mut self, progress: ModelProgress) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Build from `GRAFFY_DECIDER_URL`, `GRAFFY_DECIDER_MODEL` and
@@ -136,6 +144,7 @@ impl Decider for HttpDecider {
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
+        let _call = self.progress.begin("route");
         let started = Instant::now();
         let response = request
             .send()
