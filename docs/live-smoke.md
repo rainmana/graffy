@@ -88,6 +88,17 @@ the gate asks for a revision, bounded by the graph's own budget
 
 ## What a pass means
 
+On 2026-12-04 the hosted test passed against the configured Venice tiers on
+macOS. Venice reported 2,573 input tokens and 64 output tokens across two
+calls. The journal totals matched, and the CLI printed one reviewed answer
+with one delivery receipt. Live Ollama verification is still open.
+
+A separate manual check resumed a synthetic two-turn offline session against
+Venice with `GRAFFY_CONTEXT_MAX_BYTES=512`. The CLI reported that it retained
+the opening human message and omitted three entries totaling 2,671 bytes.
+Asked for the codeword from that opening message, the reviewed answer was
+`MARIGOLD`. The journal recorded a successful run with two live model calls.
+
 - the run wrote exactly one journal, opened by a manifest whose spec hash is the
   built-in conversation graph;
 - every journaled model call was answered by a bound `provider:model` of the

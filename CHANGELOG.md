@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Plain replay, metrics, and the terminal inspector now show an unavailable
+  price when the journal contains the provider's zero placeholder. Recorded
+  positive amounts still display in USD.
 - **Quiet plain commands (issue #34):** plain commands no longer print `INFO` log
   lines by default — `graffy doctor` showed `registered/updated built-in graphs`
   and `graffy mcp add` showed the MCP client's `serve_inner` lines. The default
@@ -19,8 +22,8 @@
   An unconfigured live test fails with instructions rather than passing. The
   required offline gates gain hermetic tests for the same path: an unreachable
   provider fails loudly and releases nothing, and a loopback stub exercises the
-  live acceptance check. See `docs/live-smoke.md`. The live tests themselves have
-  not yet been run against a real provider.
+  live acceptance check. The hosted test passed against Venice. See
+  `docs/live-smoke.md` for the recorded result and the separate Ollama check.
 - **Context policy for long conversations (issue #30, ADR-0014):** a continued
   turn no longer carries an unbounded history. Before the turn starts, graffy
   measures the request plus the session's visible history in UTF-8 bytes. Over
@@ -36,7 +39,8 @@
   the disclosure) once a session outgrows the limit. **Behaviour change:** a
   session whose history exceeded the derived limit but still fit a real
   tokenizer's count is now trimmed and says so; set `GRAFFY_CONTEXT_MAX_BYTES` to
-  choose the limit yourself.
+  choose the limit yourself. Exact-fit selections use the byte length of the
+  notice for the turns actually omitted.
 - **Chat approvals (issue #35):** in plain `graffy chat`, a line typed after an
   approval prompt was abandoned (Ctrl-C or a deadline ended the turn) is now the
   next chat message. Before, a leftover reader thread from the abandoned prompt
