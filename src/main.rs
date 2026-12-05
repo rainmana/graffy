@@ -3,6 +3,7 @@
 //! Nothing — no prompt, no skill, no chat turn — executes outside an
 //! inspectable, durable, shareable agent graph. See docs/ARCHITECTURE.md.
 
+mod input;
 mod rating;
 mod turn;
 
@@ -13,7 +14,9 @@ use clap::{Parser, Subcommand};
 
 use graffy_core::exec::ToolInvoker;
 use graffy_core::exec::{ApprovalHandler, ApprovalOutcome, ModelInvoker, OfflineEcho, RunOutcome};
-use graffy_core::journal::{JournalReader, JournalWriter, event_kind, summarize, wire};
+use graffy_core::journal::{
+    JournalReader, JournalWriter, event_kind, format_recorded_usd, summarize, wire,
+};
 use graffy_core::spec::GraphSpec;
 use graffy_mcp::{LiveServer, RegistryToolInvoker, ServerBinding};
 use graffy_memory::{McpServerRecord, RunRecord, Store};
@@ -483,8 +486,10 @@ fn cmd_metrics(dir: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
         aggregate.runs, aggregate.runs_by_status
     );
     println!(
-        "  tokens       : {} in / {} out   cost: ${:.4}",
-        aggregate.input_tokens, aggregate.output_tokens, aggregate.cost_usd
+        "  tokens       : {} in / {} out   recorded cost: {}",
+        aggregate.input_tokens,
+        aggregate.output_tokens,
+        format_recorded_usd(aggregate.cost_usd)
     );
     println!(
         "  model calls  : {} · tool calls {} · IUs {}",
@@ -634,6 +639,7 @@ async fn run_graph(
     // Validate before starting any provider or MCP transport.
     graffy_core::graph::CompiledGraph::compile(&spec)?;
     let max_attempts = max_attempts_from(retry.as_deref())?;
+    let context_max_bytes = context_max_bytes()?;
     if tui && (max_attempts > 1 || session.is_some() || correction) {
         anyhow::bail!(
             "--retry, --session and --correction require plain CLI mode; `graffy chat --tui` is the interactive view"
@@ -647,10 +653,19 @@ async fn run_graph(
             "journal already exists; choose a new path (existing journals are never overwritten)"
         );
     }
-    let prior_boundary = match &session {
-        Some(id) => hydrate_history(id).await?,
-        None => Vec::new(),
+    // The context policy runs before any provider or MCP transport starts.
+    let history = match &session {
+        Some(id) => turn::TurnHistory::select(
+            &spec,
+            &prompt,
+            hydrate_history(id).await?,
+            context_max_bytes,
+        )?,
+        None => turn::TurnHistory::none(),
     };
+    if let Some(notice) = history.notice() {
+        eprintln!("warning: {notice}");
+    }
     let invoker = build_invoker(offline);
     let turn_started = std::time::Instant::now();
     let tool_plane = connect_tools(&spec).await?;
@@ -662,14 +677,16 @@ async fn run_graph(
         prompt,
         correction,
         session,
-        prior_boundary,
+        history,
         max_attempts,
         journal,
         runs_dir: runs_dir(),
         started: turn_started,
         invoker,
         tools: tool_plane,
-        approvals: Arc::new(CliApprovalHandler),
+        approvals: Arc::new(CliApprovalHandler {
+            input: input::Lines::stdin(),
+        }),
         cancellation: cancellation.clone(),
         event_tap: None,
         routed_by: None,
@@ -728,6 +745,26 @@ fn max_attempts_from(retry: Option<&str>) -> anyhow::Result<u32> {
     retries
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("--retry is too large"))
+}
+
+/// The human's own limit on a continued turn's input, in UTF-8 bytes
+/// (ADR-0014). Unset means the graph's token budget decides. graffy does not
+/// know any model's context window, so it never guesses a value here.
+fn context_max_bytes() -> anyhow::Result<Option<u64>> {
+    const KEY: &str = "GRAFFY_CONTEXT_MAX_BYTES";
+    match std::env::var(KEY) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(err) => anyhow::bail!("{KEY} is unreadable: {err}"),
+        Ok(value) => value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|bytes| *bytes > 0)
+            .map(Some)
+            .ok_or_else(|| {
+                anyhow::anyhow!("{KEY} must be a positive whole number of bytes, got '{value}'")
+            }),
+    }
 }
 
 /// Visible boundary history of an existing session, for model context.
@@ -885,6 +922,8 @@ async fn chat(
     let spec = GraphSpec::from_toml_str(&spec_text)?;
     graffy_core::graph::CompiledGraph::compile(&spec)?;
     let max_attempts = max_attempts_from(retry.as_deref())?;
+    // A bad limit stops the chat before it starts, not at the first long turn.
+    let context_max_bytes = context_max_bytes()?;
     if let Some((history, session_graph, unconfirmed)) = &resumed {
         if *unconfirmed {
             eprintln!("warning: {UNCONFIRMED_HISTORY}");
@@ -922,7 +961,15 @@ async fn chat(
     };
     if tui {
         let history = resumed.map(|r| r.0).unwrap_or_default();
-        let session = chat_tui(graphs, max_attempts, invoker, history, session).await?;
+        let session = chat_tui(
+            graphs,
+            max_attempts,
+            context_max_bytes,
+            invoker,
+            history,
+            session,
+        )
+        .await?;
         if let Some(id) = session {
             println!("resume this chat: graffy chat --tui --session {id}{resume_flags}");
         }
@@ -953,9 +1000,14 @@ async fn chat(
     let (tap, progress) = tokio::sync::mpsc::unbounded_channel();
     let mut progress = Some(progress);
     let interactive = std::io::stdin().is_terminal();
+    // One reader serves this loop and the approval prompt, so a line typed
+    // after a gate was abandoned reaches the chat instead of vanishing (#35).
+    let input = input::Lines::stdin();
     // Piped lines are conversation. Only a human at a terminal can approve.
     let approvals: Arc<dyn ApprovalHandler> = if interactive {
-        Arc::new(CliApprovalHandler)
+        Arc::new(CliApprovalHandler {
+            input: input.clone(),
+        })
     } else {
         Arc::new(PipedChatApprovals)
     };
@@ -965,18 +1017,9 @@ async fn chat(
             print!("\nyou> ");
             std::io::stdout().flush()?;
         }
-        // ponytail: the approval prompt reads stdin from a detached thread; an
-        // approval abandoned by a deadline can swallow the next chat line
-        // (docs/KNOWN-ISSUES.md). One owned stdin reader fixes it if it bites.
-        let line = tokio::task::spawn_blocking(|| {
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line).map(|n| (n, line))
-        })
-        .await??;
-        let (read, text) = line;
-        if read == 0 {
+        let Some(text) = input.next().await? else {
             break; // end of input: leave without sending anything
-        }
+        };
         let text = text.trim();
         if text.is_empty() {
             continue;
@@ -1026,13 +1069,26 @@ async fn chat(
             println!("routing : {note}");
         }
         let (spec, spec_text) = (&chosen.spec, &chosen.spec_text);
+        let history =
+            match turn::TurnHistory::select(spec, prompt, prior_boundary, context_max_bytes) {
+                Ok(history) => history,
+                Err(err) => {
+                    *active.lock().unwrap() = None;
+                    unreleased += 1;
+                    eprintln!("turn not started: {err}");
+                    continue;
+                }
+            };
+        if let Some(notice) = history.notice() {
+            eprintln!("warning: {notice}");
+        }
         let mut runner = turn::TurnRunner::new(turn::Turn {
             spec: spec.clone(),
             spec_text: spec_text.clone(),
             prompt: prompt.to_owned(),
             correction,
             session: session.clone(),
-            prior_boundary,
+            history,
             max_attempts,
             journal: None,
             runs_dir: runs_dir(),
@@ -1094,8 +1150,11 @@ async fn report_outcome(
             )?;
             writeln!(
                 output,
-                "tokens  : {} in / {} out   cost: unavailable (pricing not configured)   wall: {}ms",
-                outcome.input_tokens, outcome.output_tokens, outcome.duration_ms
+                "tokens  : {} in / {} out   recorded cost: {}   wall: {}ms",
+                outcome.input_tokens,
+                outcome.output_tokens,
+                format_recorded_usd(outcome.total_usd),
+                outcome.duration_ms
             )?;
             for note in &outcome.notes {
                 writeln!(output, "note    : {note}")?;
@@ -2279,8 +2338,10 @@ fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
         summary.routing_decisions
     );
     println!(
-        "tokens   : {} in / {} out   cost: ${:.4}",
-        summary.total_input_tokens, summary.total_output_tokens, summary.total_usd
+        "tokens   : {} in / {} out   recorded cost: {}",
+        summary.total_input_tokens,
+        summary.total_output_tokens,
+        format_recorded_usd(summary.total_usd)
     );
     println!("node states:");
     for (node, state) in &summary.node_states {
@@ -2342,6 +2403,15 @@ async fn doctor() -> anyhow::Result<()> {
         let set = std::env::var(key).is_ok_and(|v| !v.is_empty());
         println!("  {key:<20} {}", if set { "set" } else { "-" });
     }
+    // The context policy's limit (ADR-0014), read exactly as a turn reads it.
+    println!("\ncontext limit for continued sessions (GRAFFY_CONTEXT_MAX_BYTES):");
+    match context_max_bytes() {
+        Ok(Some(bytes)) => println!("  {bytes} bytes, set by you — it overrides every graph"),
+        Ok(None) => println!(
+            "  not set — each graph's token budget decides; a graph without one is not bounded"
+        ),
+        Err(err) => println!("  not usable: {err}"),
+    }
     // The decision-model router (`chat --route=decider`). Checked exactly as
     // chat would check it, without contacting the endpoint.
     println!("\ndecision-model router (chat --route=decider; nothing is contacted here):");
@@ -2369,7 +2439,9 @@ async fn doctor() -> anyhow::Result<()> {
 /// Plain-terminal approval parity (accessibility: every TUI capability has a
 /// non-TUI equivalent). Asks on stdin; empty input / EOF REJECTS, so piped or
 /// headless runs can never rubber-stamp a release gate.
-struct CliApprovalHandler;
+struct CliApprovalHandler {
+    input: input::Lines,
+}
 
 #[async_trait::async_trait]
 impl ApprovalHandler for CliApprovalHandler {
@@ -2389,23 +2461,17 @@ impl ApprovalHandler for CliApprovalHandler {
             if writeln!(output, "\napproval required at node '{node_id}': {question}\n[y]es approves; other input rejects. Edits must be submitted as a new correction turn.")
                 .and_then(|()| output.flush()).is_err() { return ApprovalOutcome::Abandoned; }
         }
-        // A detached input thread may outlive cancellation, but cannot keep the
-        // async runtime alive or release a later action.
-        let (send, receive) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let decision = match std::io::stdin().read_line(&mut line) {
-                Ok(0) | Err(_) => ApprovalOutcome::Abandoned,
-                Ok(_) if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") => {
-                    ApprovalOutcome::ApprovedInput(line.trim_end_matches(['\r', '\n']).to_owned())
-                }
-                Ok(_) => {
-                    ApprovalOutcome::RejectedInput(line.trim_end_matches(['\r', '\n']).to_owned())
-                }
-            };
-            let _ = send.send(decision);
-        });
-        receive.await.unwrap_or(ApprovalOutcome::Abandoned)
+        // If the turn is cancelled this wait is dropped. The shared reader then
+        // hands the next line to whoever asks next; it cannot decide this gate.
+        let Ok(Some(line)) = self.input.next().await else {
+            return ApprovalOutcome::Abandoned; // end of input or a read error
+        };
+        let observed = line.trim_end_matches(['\r', '\n']).to_owned();
+        if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            ApprovalOutcome::ApprovedInput(observed)
+        } else {
+            ApprovalOutcome::RejectedInput(observed)
+        }
     }
 }
 
@@ -2668,6 +2734,7 @@ fn decider_from_env() -> anyhow::Result<graffy_core::route::DeciderRouting> {
 async fn chat_tui(
     graphs: Arc<ChatGraphs>,
     max_attempts: u32,
+    context_max_bytes: Option<u64>,
     invoker: Arc<dyn ModelInvoker>,
     history: Vec<(String, String)>,
     session: Option<String>,
@@ -2724,13 +2791,26 @@ async fn chat_tui(
                     format!("routing: {n} — start a message with /chat for plain conversation")
                 }));
                 let (spec, spec_text) = (chosen.spec.clone(), chosen.spec_text.clone());
+                let history = match turn::TurnHistory::select(
+                    &spec,
+                    &turn.prompt,
+                    prior_boundary,
+                    context_max_bytes,
+                ) {
+                    Ok(history) => history,
+                    Err(err) => {
+                        reply.notices.push(format!("turn not started: {err}"));
+                        return Ok(reply);
+                    }
+                };
+                reply.notices.extend(history.notice().map(str::to_owned));
                 let mut runner = turn::TurnRunner::new(turn::Turn {
                     spec: spec.clone(),
                     spec_text: spec_text.clone(),
                     prompt: turn.prompt,
                     correction: turn.correction,
                     session,
-                    prior_boundary,
+                    history,
                     max_attempts,
                     journal: None,
                     runs_dir: runs_dir(),

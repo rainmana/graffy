@@ -34,6 +34,8 @@ impl Sandbox {
             .env_remove("GRAFFY_DECIDER_MODEL")
             .env_remove("GRAFFY_DECIDER_API_KEY")
             .env_remove("GRAFFY_ROUTER_MIN_CONFIDENCE")
+            // So is the context limit: unset, the graph's budget decides.
+            .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
             .envs(env.iter().copied())
             .arg("chat")
             .arg("--offline")
@@ -204,6 +206,110 @@ fn piped_chat_lines_are_never_read_as_approvals() {
             |e| matches!(&e.event, Some(Event::Approval(a)) if a.decided_by.starts_with("human")),
         )
     }));
+}
+
+/// Issue #35. Approvals are only read from a terminal, so this drives the real
+/// binary inside a pseudo-terminal (`tests/fixture/pty_drive.py`, python3 —
+/// already required by the MCP fixture) and types what a human would.
+#[cfg(unix)]
+#[test]
+fn a_line_typed_after_an_abandoned_approval_is_the_next_chat_message() {
+    let h = Sandbox::new();
+    check_abandoned_approval(&h, GATED, &["interrupt"], wire::RunStatus::Cancelled);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_line_typed_after_an_approval_deadline_is_the_next_chat_message() {
+    let h = Sandbox::new();
+    let mut spec =
+        GraphSpec::from_toml_str(include_str!("../graphs/conversation.gated.toml")).unwrap();
+    spec.policy.budget.max_seconds = Some(3);
+    let path = h.0.join("deadline.toml");
+    std::fs::write(&path, spec.to_toml_string().unwrap()).unwrap();
+    check_abandoned_approval(
+        &h,
+        path.to_str().unwrap(),
+        &[],
+        wire::RunStatus::BudgetExhausted,
+    );
+}
+
+#[cfg(unix)]
+fn check_abandoned_approval(
+    h: &Sandbox,
+    graph: &str,
+    steps_at_first_gate: &[&str],
+    expected_status: wire::RunStatus,
+) {
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
+    let o = Command::new("python3")
+        .env("GRAFFY_HOME", &h.0)
+        .env("GRAFFY_CONTEXT_MAX_BYTES", "512")
+        .env_remove("GRAFFY_DATA_DIR")
+        .args([driver, "30", env!("CARGO_BIN_EXE_graffy")])
+        .args(["chat", "--offline", "--graph", graph, "---"])
+        .args([
+            "expect=you> ",
+            "send=first\n",
+            "expect=approval required at node 'release'",
+        ])
+        .args(steps_at_first_gate)
+        .args([
+            "expect=you> ",
+            // Typed at the chat prompt: a message, not a late answer to the
+            // gate that was abandoned. Before the fix this line vanished.
+            "send=SECOND-MESSAGE\n",
+            "expect=approval required at node 'release'",
+            "send=y\n",
+            "expect==== reviewed response ====",
+            "expect=you> ",
+            "send=/quit\n",
+        ])
+        .output()
+        .expect("python3 runs the pseudo-terminal driver");
+    assert!(
+        o.status.success(),
+        "{}\n--- terminal transcript ---\n{}",
+        err(&o),
+        out(&o)
+    );
+
+    let runs = h.runs();
+    assert_eq!(runs.len(), 2, "each typed line is one turn");
+    let prompt = |events: &[wire::RunEvent]| {
+        events.iter().find_map(|e| match &e.event {
+            Some(Event::BoundaryEvent(b)) if b.actor == "human" && b.role == "prompt" => {
+                Some(b.content.clone())
+            }
+            _ => None,
+        })
+    };
+    let decisions = |events: &[wire::RunEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match &e.event {
+                Some(Event::BoundaryEvent(b)) if b.role == "approval_decision" => {
+                    Some(b.content.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(runs[0].1.iter().any(|e| matches!(&e.event,
+        Some(Event::RunFinished(done)) if done.status == expected_status as i32)));
+    assert!(decisions(&runs[0].1).is_empty());
+    assert_eq!(delivered(&runs[0].1), 0);
+    // The next line ran as its own turn, and only the answer typed at that
+    // turn's own gate released it.
+    assert_eq!(prompt(&runs[1].1).as_deref(), Some("SECOND-MESSAGE"));
+    assert_eq!(decisions(&runs[1].1), ["y"]);
+    assert_eq!(delivered(&runs[1].1), 1);
+    assert_eq!(runs[0].0.session_id, runs[1].0.session_id);
+    let inputs = draft_inputs(&runs[1].1);
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].contains("human: first"));
+    assert!(inputs[0].len() <= 512);
 }
 
 #[test]
@@ -428,4 +534,99 @@ fn decider_routing_refuses_to_start_on_guessed_or_missing_configuration() {
             .iter()
             .all(|(m, _)| m.run_kind == wire::RunKind::Routing as i32)
     );
+}
+
+/// The text a draft node was sent, recovered from the offline echo's answer.
+fn draft_inputs(events: &[wire::RunEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Some(Event::IuRecorded(iu))
+                if iu.attributes.get("role").map(String::as_str) == Some("draft") =>
+            {
+                iu.payload_text
+                    .strip_prefix("[offline echo — no real model was consulted]\n")
+                    .map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_chat_sends_a_bounded_disclosed_history_and_keeps_the_opening_constraint() {
+    const LIMIT: usize = 2000;
+    let h = Sandbox::new();
+    // The offline echo repeats its whole input, so every answer is longer
+    // than the last: without a policy this chat's input grows without bound.
+    let mut input = String::from("RULE-OPAL: answer in metric units only\n");
+    for n in 0..9 {
+        input.push_str(&format!("filler question {n}\n"));
+    }
+    let o = h.chat_env(&[], &input, &[("GRAFFY_CONTEXT_MAX_BYTES", "2000")]);
+    assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
+    let runs = h.runs();
+    assert_eq!(runs.len(), 10, "every turn still runs and releases");
+    assert!(runs.iter().all(|(_, events)| delivered(events) == 1));
+
+    let mut bounded_turns = 0;
+    for (_, events) in &runs {
+        let inputs = draft_inputs(events);
+        assert_eq!(inputs.len(), 1);
+        assert!(
+            inputs[0].len() <= LIMIT,
+            "a draft was sent {} bytes; the limit is {LIMIT}",
+            inputs[0].len()
+        );
+        assert!(
+            inputs[0].contains("RULE-OPAL: answer in metric units only"),
+            "the opening constraint was trimmed away"
+        );
+        // A trimmed turn says so to the model, and the journal keeps that line.
+        let disclosed = events.iter().any(|e| {
+            matches!(&e.event, Some(Event::IuRecorded(iu))
+                if iu.attributes.get("actor").map(String::as_str) == Some("graffy")
+                    && iu.payload_text.starts_with("[context policy]"))
+        });
+        assert_eq!(disclosed, inputs[0].contains("graffy: [context policy]"));
+        bounded_turns += usize::from(disclosed);
+    }
+    assert!(bounded_turns > 0, "the chat never grew past the limit");
+    // The human is told once per trimmed turn, where warnings go.
+    assert_eq!(
+        err(&o)
+            .matches("warning: context policy: the model was sent")
+            .count(),
+        bounded_turns
+    );
+    assert!(err(&o).contains("set by GRAFFY_CONTEXT_MAX_BYTES"));
+}
+
+#[test]
+fn a_turn_too_large_for_the_limit_stops_loudly_and_a_bad_limit_never_starts_a_chat() {
+    let h = Sandbox::new();
+    let o = h.chat_env(
+        &[],
+        "RULE-OPAL: answer in metric units only\nand then?\n",
+        &[("GRAFFY_CONTEXT_MAX_BYTES", "60")],
+    );
+    assert!(!o.status.success(), "a refused turn is not a success");
+    assert!(
+        err(&o).contains("turn not started: context policy: turn not sent"),
+        "{}",
+        err(&o)
+    );
+    assert!(err(&o).contains("No model was called"));
+    assert_eq!(h.runs().len(), 1, "the refused turn ran nothing");
+
+    for bad in ["0", "lots", "-5"] {
+        let o = h.chat_env(&[], "hello\n", &[("GRAFFY_CONTEXT_MAX_BYTES", bad)]);
+        assert!(!o.status.success());
+        assert!(
+            err(&o).contains("GRAFFY_CONTEXT_MAX_BYTES must be a positive whole number"),
+            "{}",
+            err(&o)
+        );
+    }
+    assert_eq!(h.runs().len(), 1, "a bad limit sends nothing");
 }

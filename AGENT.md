@@ -190,6 +190,8 @@ critical path.
   plain-terminal loop, and `graffy chat --tui` is the Ratatui conversation view.
   The view records an output receipt only after drawing the answer, and chat
   approvals need Ctrl chords (typing must never decide a gate) — keep both.
+  Plain chat and the plain approval prompt read stdin through one shared reader
+  (`src/input.rs`); a second reader on that path swallows typed lines (issue #35).
   Routing (ADR-0012): `chat --route` runs `graffy.builtin.router` as its own
   run (kind ROUTING — never a turn; keep it out of every history, exchange and
   execution-metric path, like rating runs). Graphs opt in with `route_on`;
@@ -203,6 +205,11 @@ critical path.
   pseudo-terminal and by render tests, not yet by a human on real terminals.
   Desktop/web is tabled indefinitely. The optional graph inspection view is not
   a prerequisite for chat.
+- Context policy (ADR-0014, stop-gap for #30): `turn::TurnHistory::select` is the
+  only way history reaches a turn. Over the byte limit it keeps the opening human
+  turn plus the newest turns and discloses the gap to the human, the model and
+  the journal; if that cannot fit it refuses the turn. Never trim history
+  anywhere else, and never without the disclosure. Compaction is still open.
 - After chat: native Windows x64 CI/release builds are a low-priority portability
   follow-up requested by the owner; see ROADMAP. Windows is not yet a supported
   release target, and this work does not gate alpha.6 or chat.
@@ -230,9 +237,12 @@ cargo run -- metrics --json                  # fold journals into research metri
 cargo run -- doctor                          # bindings, store, credentials presence
 GRAFFY_DATA_DIR=<dir>                        # override store location (tests/demos)
 cargo test -p graffy-mcp -- --ignored        # real npx MCP server round-trip
+cargo test --test live_provider live_hosted -- --ignored --nocapture   # real hosted provider, one turn (docs/live-smoke.md)
+cargo test --test live_provider live_ollama -- --ignored --nocapture   # real Ollama, one turn
 ```
 
 Live runs: set `GRAFFY_MODEL_FAST/_BALANCED/_FRONTIER=provider:model` plus
 the provider's key env (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `OPENROUTER_API_KEY`, `VENICE_API_KEY`; Ollama needs none, honors
-`OLLAMA_API_BASE_URL`).
+`OLLAMA_API_BASE_URL`). The live smoke tests read exactly this environment and
+fail with instructions when it is missing — they never fall back to the echo.
