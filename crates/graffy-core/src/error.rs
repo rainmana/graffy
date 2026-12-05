@@ -48,6 +48,15 @@ pub enum ModelError {
     TokenBudgetExhausted { remaining: u64, input_reserve: u64 },
     #[error("no model bound for tier '{tier}' — {hint}")]
     UnboundTier { tier: String, hint: String },
+    /// The provider completed and reported usage, but its output cannot be used.
+    #[error("provider error: {reason}")]
+    RejectedResponse {
+        provider: String,
+        model: String,
+        input_tokens: u64,
+        output_tokens: u64,
+        reason: String,
+    },
     #[error("provider error: {0}")]
     Provider(String),
 }

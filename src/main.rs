@@ -17,6 +17,7 @@ use graffy_core::exec::{ApprovalHandler, ApprovalOutcome, ModelInvoker, OfflineE
 use graffy_core::journal::{
     JournalReader, JournalWriter, event_kind, format_recorded_usd, summarize, wire,
 };
+use graffy_core::progress::ModelProgress;
 use graffy_core::spec::GraphSpec;
 use graffy_mcp::{LiveServer, RegistryToolInvoker, ServerBinding};
 use graffy_memory::{McpServerRecord, RunRecord, Store};
@@ -577,10 +578,10 @@ async fn open_store() -> anyhow::Result<Store> {
 // Commands
 // ---------------------------------------------------------------------------
 
-fn build_invoker(offline: bool) -> Arc<dyn ModelInvoker> {
+fn build_invoker(offline: bool) -> (Arc<dyn ModelInvoker>, ModelProgress) {
     if offline {
         println!("mode: OFFLINE ECHO — deterministic, no real model is consulted\n");
-        return Arc::new(OfflineEcho);
+        return (Arc::new(OfflineEcho), ModelProgress::default());
     }
     match RigInvoker::from_env() {
         Ok(invoker) => {
@@ -588,7 +589,8 @@ fn build_invoker(offline: bool) -> Arc<dyn ModelInvoker> {
                 println!("tier {tier:<10} -> {target}");
             }
             println!();
-            Arc::new(invoker)
+            let progress = invoker.progress();
+            (Arc::new(invoker), progress)
         }
         Err(err) => {
             eprintln!("cannot start a live run: {err}");
@@ -666,7 +668,7 @@ async fn run_graph(
     if let Some(notice) = history.notice() {
         eprintln!("warning: {notice}");
     }
-    let invoker = build_invoker(offline);
+    let (invoker, model_progress) = build_invoker(offline);
     let turn_started = std::time::Instant::now();
     let tool_plane = connect_tools(&spec).await?;
     let cancellation = graffy_core::control::Cancellation::default();
@@ -692,16 +694,22 @@ async fn run_graph(
         routed_by: None,
     };
     if tui {
-        let outcome = graffy_tui::run_live(&spec, move |tap, approvals, cancellation| async move {
-            turn::TurnRunner::new(turn::Turn {
-                event_tap: Some(tap),
-                approvals,
-                cancellation,
-                ..turn
-            })
-            .attempt(|_, _| {})
-            .await
-        })
+        let outcome = graffy_tui::run_live(
+            graffy_tui::LiveView {
+                spec: &spec,
+                model_progress,
+            },
+            move |tap, approvals, cancellation| async move {
+                turn::TurnRunner::new(turn::Turn {
+                    event_tap: Some(tap),
+                    approvals,
+                    cancellation,
+                    ..turn
+                })
+                .attempt(|_, _| {})
+                .await
+            },
+        )
         .await?
         .ok_or_else(|| anyhow::anyhow!("run failed; see the journal"))?;
         report_outcome(&spec, &spec_text, &outcome, false).await?;
@@ -723,7 +731,11 @@ async fn run_graph(
         event_tap: Some(tap),
         ..turn
     });
-    let result = drive_turn(&spec, &spec_text, &mut runner, false, &mut Some(progress)).await;
+    let result = show_model_progress(
+        &model_progress,
+        drive_turn(&spec, &spec_text, &mut runner, false, &mut Some(progress)),
+    )
+    .await;
     signal_task.abort();
     result?;
     println!(
@@ -818,6 +830,24 @@ async fn connect_tools(spec: &GraphSpec) -> anyhow::Result<Option<Arc<dyn ToolIn
         .await
         .map_err(|_| anyhow::anyhow!("run deadline exhausted while connecting tools"))?,
         None => build_tool_plane(spec).await,
+    }
+}
+
+/// Sample the active call while routing or executing. Slow terminals never
+/// accumulate a queue of token-by-token writes.
+async fn show_model_progress<T>(progress: &ModelProgress, task: impl Future<Output = T>) -> T {
+    tokio::pin!(task);
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            result = &mut task => return result,
+            _ = ticks.tick() => {
+                if let Some(status) = progress.status() {
+                    eprintln!("  · {status}");
+                }
+            }
+        }
     }
 }
 
@@ -941,7 +971,7 @@ async fn chat(
             }
         }
     }
-    let invoker = build_invoker(offline);
+    let (invoker, model_progress) = build_invoker(offline);
     let tools = connect_tools(&spec).await?;
     let graphs = Arc::new(
         ChatGraphs::load(
@@ -949,6 +979,7 @@ async fn chat(
             spec_text.clone(),
             tools,
             route_mode.as_deref(),
+            &model_progress,
         )
         .await?,
     );
@@ -966,6 +997,7 @@ async fn chat(
             max_attempts,
             context_max_bytes,
             invoker,
+            model_progress,
             history,
             session,
         )
@@ -1053,9 +1085,11 @@ async fn chat(
         };
         let cancellation = graffy_core::control::Cancellation::default();
         *active.lock().unwrap() = Some(cancellation.clone());
-        let chosen = match graphs
-            .pick(prompt, plain, session.clone(), &invoker, &cancellation)
-            .await
+        let chosen = match show_model_progress(
+            &model_progress,
+            graphs.pick(prompt, plain, session.clone(), &invoker, &cancellation),
+        )
+        .await
         {
             Ok(chosen) => chosen,
             Err(err) => {
@@ -1100,7 +1134,11 @@ async fn chat(
             event_tap: Some(tap.clone()),
             routed_by: chosen.routed_by.clone(),
         });
-        let result = drive_turn(spec, spec_text, &mut runner, true, &mut progress).await;
+        let result = show_model_progress(
+            &model_progress,
+            drive_turn(spec, spec_text, &mut runner, true, &mut progress),
+        )
+        .await;
         *active.lock().unwrap() = None;
         if let Some(id) = runner.session_id() {
             session = Some(id.to_owned());
@@ -2441,7 +2479,7 @@ async fn doctor() -> anyhow::Result<()> {
     // chat would check it, without contacting the endpoint.
     println!("\ndecision-model router (chat --route=decider; nothing is contacted here):");
     if std::env::var("GRAFFY_DECIDER_URL").is_ok_and(|v| !v.trim().is_empty()) {
-        match decider_from_env() {
+        match decider_from_env(ModelProgress::default()) {
             Ok(routing) => println!(
                 "  ready — messages would be sent to {}; picks below confidence {:.2} are not followed",
                 routing.decider.endpoint(),
@@ -2537,6 +2575,7 @@ impl ChatGraphs {
         spec_text: String,
         tools: Option<Arc<dyn ToolInvoker>>,
         route: Option<&str>,
+        model_progress: &ModelProgress,
     ) -> anyhow::Result<Self> {
         let floor = TurnGraph {
             spec,
@@ -2552,7 +2591,7 @@ impl ChatGraphs {
             });
         };
         let decider = match mode {
-            "decider" => Some(decider_from_env()?),
+            "decider" => Some(decider_from_env(model_progress.clone())?),
             _ => None,
         };
         let spec_text = resolve_spec("graffy.builtin.router").await?;
@@ -2728,7 +2767,7 @@ impl ChatGraphs {
 /// The decision-model router's configuration, from the environment. Nothing
 /// is defaulted: no endpoint, no model, and no confidence threshold — graffy
 /// has no evidence for a threshold on its own prompts (ADR-0012).
-fn decider_from_env() -> anyhow::Result<graffy_core::route::DeciderRouting> {
+fn decider_from_env(progress: ModelProgress) -> anyhow::Result<graffy_core::route::DeciderRouting> {
     let decider = graffy_providers::decider::HttpDecider::from_env()
         .map_err(|err| anyhow::anyhow!("--route=decider: {err}"))?;
     let raw = std::env::var("GRAFFY_ROUTER_MIN_CONFIDENCE").map_err(|_| {
@@ -2749,7 +2788,7 @@ fn decider_from_env() -> anyhow::Result<graffy_core::route::DeciderRouting> {
             )
         })?;
     Ok(graffy_core::route::DeciderRouting {
-        decider: Arc::new(decider),
+        decider: Arc::new(decider.with_progress(progress)),
         min_confidence,
     })
 }
@@ -2761,6 +2800,7 @@ async fn chat_tui(
     max_attempts: u32,
     context_max_bytes: Option<u64>,
     invoker: Arc<dyn ModelInvoker>,
+    model_progress: ModelProgress,
     history: Vec<(String, String)>,
     session: Option<String>,
 ) -> anyhow::Result<Option<String>> {
@@ -2770,7 +2810,10 @@ async fn chat_tui(
     let view_spec = graphs.floor.spec.clone();
     let for_view = graphs.clone();
     graffy_tui::run_chat(
-        &view_spec,
+        graffy_tui::LiveView {
+            spec: &view_spec,
+            model_progress,
+        },
         move |graph_id| for_view.spec_for(graph_id),
         history,
         // Routing disclosure (which endpoint receives messages, how to opt a

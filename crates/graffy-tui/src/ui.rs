@@ -30,6 +30,8 @@ use graffy_core::exec::{ApprovalHandler, ApprovalOutcome, RunOutcome};
 use graffy_core::journal::{EventTap, JournalReader, wire};
 use graffy_core::spec::GraphSpec;
 
+use graffy_core::progress::ModelProgress;
+
 use crate::state::{AppState, state_glyph, state_word, status_word};
 
 mod chat;
@@ -49,7 +51,23 @@ struct ApprovalPrompt {
     reply: tokio::sync::oneshot::Sender<ApprovalOutcome>,
 }
 
+/// Inputs for the live view. A graph alone opens the view without a model observer.
+pub struct LiveView<'a> {
+    pub spec: &'a GraphSpec,
+    pub model_progress: ModelProgress,
+}
+
+impl<'a> From<&'a GraphSpec> for LiveView<'a> {
+    fn from(spec: &'a GraphSpec) -> Self {
+        Self {
+            spec,
+            model_progress: ModelProgress::default(),
+        }
+    }
+}
+
 struct UiState {
+    model_progress: ModelProgress,
     view: View,
     node_list: ListState,
     detail_scroll: u16,
@@ -59,6 +77,7 @@ struct UiState {
 impl UiState {
     fn new(view: View) -> Self {
         Self {
+            model_progress: ModelProgress::default(),
             view,
             node_list: ListState::default(),
             detail_scroll: 0,
@@ -114,11 +133,18 @@ impl ApprovalHandler for TuiApprovalHandler {
 /// that executes the run — the caller owns *how* a run executes, so the TUI
 /// cannot drift from the plain CLI. Returns None if that future failed (its
 /// error is printed after terminal restore).
-pub async fn run_live<F, Fut>(spec: &GraphSpec, start: F) -> Result<Option<RunOutcome>>
+pub async fn run_live<'a, F, Fut>(
+    view: impl Into<LiveView<'a>>,
+    start: F,
+) -> Result<Option<RunOutcome>>
 where
     F: FnOnce(EventTap, Arc<dyn ApprovalHandler>, Cancellation) -> Fut,
     Fut: Future<Output = Result<RunOutcome>> + Send + 'static,
 {
+    let LiveView {
+        spec,
+        model_progress,
+    } = view.into();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_tx, mut approval_rx) = tokio::sync::mpsc::unbounded_channel();
     let cancellation = Cancellation::default();
@@ -131,6 +157,7 @@ where
     let mut app = AppState::default();
     app.seed_from_spec(spec);
     let mut ui = UiState::new(View::Run);
+    ui.model_progress = model_progress;
 
     let mut terminal = ratatui::init();
     let loop_result = live_loop(
@@ -424,7 +451,7 @@ fn draw(f: &mut Frame, app: &AppState, ui: &mut UiState, finished: bool) {
             modal,
             "[a] approve · [r] reject · ↑/↓ scroll · q cancels",
         );
-        draw_footer(f, app, footer, finished);
+        draw_footer(f, app, ui, footer, finished);
     } else {
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(2),
@@ -434,7 +461,7 @@ fn draw(f: &mut Frame, app: &AppState, ui: &mut UiState, finished: bool) {
         .areas(f.area());
         draw_header(f, app, header);
         draw_body(f, app, ui, body);
-        draw_footer(f, app, footer, finished);
+        draw_footer(f, app, ui, footer, finished);
     }
 }
 
@@ -589,9 +616,15 @@ fn draw_modal(f: &mut Frame, ui: &UiState, area: Rect, keys: &'static str) {
     );
 }
 
-fn draw_footer(f: &mut Frame, app: &AppState, area: Rect, finished: bool) {
+fn draw_footer(f: &mut Frame, app: &AppState, ui: &UiState, area: Rect, finished: bool) {
     let novice = Line::from(Span::styled(
-        format!(" {}", app.novice_line),
+        format!(
+            " {}",
+            ui.model_progress
+                .status()
+                .as_deref()
+                .unwrap_or(&app.novice_line)
+        ),
         Style::new()
             .fg(Color::Yellow)
             .add_modifier(Modifier::ITALIC),

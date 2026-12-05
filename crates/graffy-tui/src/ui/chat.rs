@@ -389,8 +389,8 @@ struct ActiveTurn {
 ///   decision-model router sends messages).
 /// * `start` — executes one turn; must go through the shared turn runner.
 /// * `new_session` — the user asked for a fresh conversation (`/new`).
-pub async fn run_chat<S, Fut, N>(
-    spec: &GraphSpec,
+pub async fn run_chat<'a, S, Fut, N>(
+    view: impl Into<LiveView<'a>>,
     spec_for: impl Fn(&str) -> Option<GraphSpec>,
     history: Vec<(String, String)>,
     notices: Vec<String>,
@@ -407,7 +407,12 @@ where
     let approvals: Arc<dyn ApprovalHandler> = Arc::new(TuiApprovalHandler { tx: approval_tx });
     let mut chat = ChatState::opening(&history, &notices);
     let mut app = AppState::default();
+    let LiveView {
+        spec,
+        model_progress,
+    } = view.into();
     let mut ui = UiState::new(View::Inspect);
+    ui.model_progress = model_progress;
     let mut active: Option<ActiveTurn> = None;
     let mut confirm: Option<Pin<Box<dyn Future<Output = Result<()>> + Send>>> = None;
 
@@ -689,7 +694,13 @@ fn draw_chat(
 
     let status = match (&chat.hint, chat.busy) {
         (Some(hint), _) => format!(" {hint}"),
-        (None, true) => format!(" working — {}", app.novice_line),
+        (None, true) => format!(
+            " working — {}",
+            ui.model_progress
+                .status()
+                .as_deref()
+                .unwrap_or(&app.novice_line)
+        ),
         (None, false) if back > 0 => {
             " ready — scrolled up; scroll down to return to the newest message".into()
         }
@@ -842,6 +853,39 @@ mod tests {
         for (width, height) in [(20, 6), (4, 3), (1, 1)] {
             render(width, height);
         }
+    }
+
+    #[test]
+    fn busy_chat_reports_streamed_text_counts_and_clears_a_dropped_call() {
+        let spec =
+            GraphSpec::from_toml_str(include_str!("../../../../graphs/conversation.default.toml"))
+                .unwrap();
+        let chat = ChatState {
+            busy: true,
+            ..Default::default()
+        };
+        let app = AppState::default();
+        let ui = UiState::new(View::Inspect);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut screen = || {
+            terminal
+                .draw(|f| draw_chat(f, &spec, None, &chat, &app, &ui))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        let call = ui.model_progress.begin("verify");
+        assert!(screen().contains("verify · waiting for model"));
+        call.received(8);
+        assert!(screen().contains("verify · 8 text bytes received"));
+        drop(call);
+        assert!(!screen().contains("text bytes received"));
     }
 
     #[test]

@@ -29,6 +29,10 @@ pub mod decider;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use futures_util::StreamExt;
+use graffy_core::progress::ModelProgress;
+use rig_core::streaming::StreamedAssistantContent;
+
 use graffy_core::error::ModelError;
 use graffy_core::exec::{ModelInvoker, ModelRequest, ModelResponse};
 use rig_core::client::{CompletionClient, Nothing};
@@ -117,6 +121,7 @@ enum ClientHandle {
 /// rig-backed [`ModelInvoker`]: resolves tiers via env bindings and journals
 /// nothing itself — the executor owns the journal.
 pub struct RigInvoker {
+    progress: ModelProgress,
     bindings: HashMap<String, TierBinding>,
     clients: HashMap<ProviderKind, ClientHandle>,
     output_limits: HashMap<String, u64>,
@@ -190,10 +195,16 @@ impl RigInvoker {
         }
 
         Ok(Self {
+            progress: ModelProgress::default(),
             bindings,
             clients,
             output_limits,
         })
+    }
+
+    /// Observe live counts without exposing the content of unreleased responses.
+    pub fn progress(&self) -> ModelProgress {
+        self.progress.clone()
     }
 
     /// Tier names currently bound (for doctor output).
@@ -254,23 +265,82 @@ fn output_token_limit(request: &ModelRequest, configured_limit: u64) -> Result<u
     Ok(configured_limit.min(remaining - input_reserve))
 }
 
+/// Receiving the terminal record establishes usage independently of whether
+/// all text frames could be decoded.
+#[derive(Debug)]
+struct CompletedStream {
+    text: Result<String, String>,
+    usage: rig_core::completion::Usage,
+}
+
+impl CompletedStream {
+    fn into_response(
+        self,
+        provider: &str,
+        model: &str,
+        latency_ms: u64,
+    ) -> Result<ModelResponse, ModelError> {
+        let text = self.text.map_err(|reason| ModelError::RejectedResponse {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            input_tokens: self.usage.input_tokens,
+            output_tokens: self.usage.output_tokens,
+            reason,
+        })?;
+        Ok(ModelResponse {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            text,
+            input_tokens: self.usage.input_tokens,
+            output_tokens: self.usage.output_tokens,
+            // No price table is configured.
+            cost_usd: 0.0,
+            latency_ms,
+        })
+    }
+}
+
 async fn send_request<M>(
     model: M,
     request: &ModelRequest,
     output_limit: u64,
-) -> Result<(String, u64, u64), ModelError>
+    progress: &ModelProgress,
+) -> Result<CompletedStream, ModelError>
 where
     M: CompletionModel + Clone,
 {
     let max_tokens = output_token_limit(request, output_limit)?;
-    let response = model
+    let call = progress.begin(&request.purpose);
+    let mut response = model
         .completion_request(request.prompt.as_str())
         .preamble(request.system.clone())
         .temperature_opt(request.temperature)
         .max_tokens(max_tokens)
-        .send()
+        .stream()
         .await
         .map_err(provider_err)?;
+
+    let mut usage = None;
+    let mut frame_error = None;
+    while let Some(item) = response.next().await {
+        match item {
+            Ok(StreamedAssistantContent::Text(delta)) => call.received(delta.text.len()),
+            Ok(StreamedAssistantContent::Final(final_record)) => usage = Some(final_record.usage),
+            Ok(_) => {}
+            Err(err) => frame_error = Some(err.to_string()),
+        }
+    }
+    let Some(usage) = usage else {
+        return Err(ModelError::Provider(frame_error.unwrap_or_else(|| {
+            "model stream ended before the provider confirmed completion".to_owned()
+        })));
+    };
+    if let Some(reason) = frame_error {
+        return Ok(CompletedStream {
+            text: Err(reason),
+            usage,
+        });
+    }
 
     let mut text = String::new();
     for content in &response.choice {
@@ -281,16 +351,12 @@ where
             text.push_str(&t.text);
         }
     }
-    if text.is_empty() {
-        return Err(ModelError::Provider(
-            "model returned no text content".to_owned(),
-        ));
-    }
-    Ok((
-        text,
-        response.usage.input_tokens,
-        response.usage.output_tokens,
-    ))
+    let text = if text.is_empty() {
+        Err("model returned no text content".to_owned())
+    } else {
+        Ok(text)
+    };
+    Ok(CompletedStream { text, usage })
 }
 
 #[async_trait::async_trait]
@@ -310,37 +376,36 @@ impl ModelInvoker for RigInvoker {
             ModelError::Provider(format!("no client built for {}", binding.provider.name()))
         })?;
 
-        let output_limit = self.output_limits[&request.tier];
+        let limit = self.output_limits[&request.tier];
+        let model = &binding.model;
         let started = Instant::now();
-        let (text, input_tokens, output_tokens) = match client {
+        let stream = match client {
             ClientHandle::Anthropic(c) => {
-                send_request(c.completion_model(&binding.model), request, output_limit).await?
+                send_request(c.completion_model(model), request, limit, &self.progress).await?
             }
             ClientHandle::OpenAi(c) => {
-                send_request(c.completion_model(&binding.model), request, output_limit).await?
+                send_request(c.completion_model(model), request, limit, &self.progress).await?
             }
             ClientHandle::OpenRouter(c) => {
-                send_request(c.completion_model(&binding.model), request, output_limit).await?
+                send_request(c.completion_model(model), request, limit, &self.progress).await?
             }
             ClientHandle::Venice(c) => {
-                send_request(c.completion_model(&binding.model), request, output_limit).await?
+                send_request(c.completion_model(model), request, limit, &self.progress).await?
             }
             ClientHandle::Ollama(c) => {
-                send_request(c.completion_model(&binding.model), request, output_limit).await?
+                send_request(c.completion_model(model), request, limit, &self.progress).await?
             }
         };
 
-        Ok(ModelResponse {
-            provider: binding.provider.name().to_owned(),
-            model: binding.model.clone(),
-            text,
-            input_tokens,
-            output_tokens,
-            // Honest zero: price tables land with the eval phase; recording a
-            // guessed cost would poison every budget and benchmark after it.
-            cost_usd: 0.0,
-            latency_ms: started.elapsed().as_millis() as u64,
-        })
+        stream.into_response(
+            binding.provider.name(),
+            model,
+            started.elapsed().as_millis() as u64,
+        )
+    }
+
+    fn streams_responses(&self) -> bool {
+        true
     }
 
     fn tier_candidates(&self, tier: &str) -> Vec<String> {
@@ -353,7 +418,7 @@ impl ModelInvoker for RigInvoker {
 
 #[cfg(test)]
 mod tests {
-    use super::ProviderKind;
+    use super::{ModelProgress, ProviderKind};
 
     #[test]
     fn provider_names_roundtrip() {
@@ -371,41 +436,52 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct CappedModel {
+        truncated: bool,
         requests: std::sync::Arc<std::sync::Mutex<Vec<rig_core::completion::CompletionRequest>>>,
     }
 
     impl rig_core::completion::CompletionModel for CappedModel {
         async fn completion(
             &self,
-            request: rig_core::completion::CompletionRequest,
+            _request: rig_core::completion::CompletionRequest,
         ) -> Result<rig_core::completion::CompletionResponse, rig_core::completion::CompletionError>
         {
-            let cap = request
-                .max_tokens
-                .expect("a per-call output cap is required");
-            self.requests.lock().unwrap().push(request);
-            if cap == 0 || cap > 4096 {
-                return Err(rig_core::completion::CompletionError::ProviderError(
-                    "this fixture model supports 1..=4096 output tokens".into(),
-                ));
-            }
-            Ok(rig_core::completion::CompletionResponse::new(
-                vec![rig_core::completion::message::AssistantContent::text(
-                    "PASS",
-                )],
-                rig_core::completion::Usage::default(),
-                "fixture",
-            ))
+            unreachable!("the provider adapter must use streaming")
         }
 
         async fn stream(
             &self,
-            _request: rig_core::completion::CompletionRequest,
+            request: rig_core::completion::CompletionRequest,
         ) -> Result<
             rig_core::streaming::StreamingCompletionResponse,
             rig_core::completion::CompletionError,
         > {
-            unreachable!("this adapter uses non-streaming completions")
+            use rig_core::streaming::{
+                RawStreamingChoice, StreamFinal, StreamingCompletionResponse,
+            };
+            let cap = request
+                .max_tokens
+                .expect("a per-call output cap is required");
+            self.requests.lock().unwrap().push(request);
+            if !(1..=4096).contains(&cap) {
+                return Err(rig_core::completion::CompletionError::ProviderError(
+                    "this fixture model supports 1..=4096 output tokens".into(),
+                ));
+            }
+            let mut chunks = vec![
+                RawStreamingChoice::Message("PA".into()),
+                RawStreamingChoice::Message("SS".into()),
+            ];
+            if !self.truncated {
+                chunks.push(RawStreamingChoice::FinalResponse(StreamFinal::new(
+                    "fixture",
+                    Default::default(),
+                )));
+            }
+            Ok(StreamingCompletionResponse::stream(
+                "fixture",
+                Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok))),
+            ))
         }
     }
 
@@ -420,11 +496,15 @@ mod tests {
             temperature: None,
             remaining_token_budget: Some(200_000),
         };
-        let response =
-            super::send_request(model.clone(), &request, super::DEFAULT_MAX_OUTPUT_TOKENS)
-                .await
-                .unwrap();
-        assert_eq!(response.0, "PASS");
+        let response = super::send_request(
+            model.clone(),
+            &request,
+            super::DEFAULT_MAX_OUTPUT_TOKENS,
+            &ModelProgress::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.text.unwrap(), "PASS");
         assert_eq!(model.requests.lock().unwrap()[0].max_tokens, Some(4096));
     }
 
@@ -452,13 +532,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn partial_text_without_provider_confirmation_is_an_error() {
+        let model = CappedModel {
+            truncated: true,
+            ..Default::default()
+        };
+        let progress = ModelProgress::default();
+        let error = super::send_request(model, &request_with_budget(None), 512, &progress)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("before the provider confirmed completion")
+        );
+        assert_eq!(progress.status(), None);
+    }
+
+    #[tokio::test]
     async fn small_budgets_reserve_system_and_unicode_prompt_before_generation() {
         // 5 system bytes + 6 prompt bytes + 64 framing reserve = 75.
         for (budget, expected) in [(Some(160), 85), (Some(10_000), 512), (None, 512)] {
             let model = CappedModel::default();
-            super::send_request(model.clone(), &request_with_budget(budget), 512)
-                .await
-                .unwrap();
+            super::send_request(
+                model.clone(),
+                &request_with_budget(budget),
+                512,
+                &ModelProgress::default(),
+            )
+            .await
+            .unwrap();
             assert_eq!(model.requests.lock().unwrap()[0].max_tokens, Some(expected));
         }
     }
@@ -467,10 +570,14 @@ mod tests {
     async fn input_reserve_exhaustion_never_reaches_provider() {
         for remaining in [0, 74, 75] {
             let model = CappedModel::default();
-            let error =
-                super::send_request(model.clone(), &request_with_budget(Some(remaining)), 512)
-                    .await
-                    .unwrap_err();
+            let error = super::send_request(
+                model.clone(),
+                &request_with_budget(Some(remaining)),
+                512,
+                &ModelProgress::default(),
+            )
+            .await
+            .unwrap_err();
             assert!(
                 matches!(error, graffy_core::error::ModelError::TokenBudgetExhausted {
                 remaining: actual, input_reserve: 75,
@@ -486,18 +593,14 @@ mod tests {
             &self,
             request: &graffy_core::exec::ModelRequest,
         ) -> Result<graffy_core::exec::ModelResponse, graffy_core::error::ModelError> {
-            let (text, input_tokens, output_tokens) =
-                super::send_request(self.clone(), request, super::DEFAULT_MAX_OUTPUT_TOKENS)
-                    .await?;
-            Ok(graffy_core::exec::ModelResponse {
-                provider: "fixture".into(),
-                model: "capped".into(),
-                text,
-                input_tokens,
-                output_tokens,
-                cost_usd: 0.0,
-                latency_ms: 0,
-            })
+            super::send_request(
+                self.clone(),
+                request,
+                super::DEFAULT_MAX_OUTPUT_TOKENS,
+                &ModelProgress::default(),
+            )
+            .await?
+            .into_response("fixture", "capped", 0)
         }
     }
 

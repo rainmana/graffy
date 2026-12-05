@@ -14,4 +14,4 @@ pub mod state;
 pub mod ui;
 
 pub use preview::{ReviewDecision, review_spec};
-pub use ui::{ChatReply, ChatTurn, run_chat, run_home, run_live, run_replay};
+pub use ui::{ChatReply, ChatTurn, LiveView, run_chat, run_home, run_live, run_replay};

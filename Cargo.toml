@@ -54,6 +54,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4.6", features = ["derive"] }
 ulid = "3.0"
 async-trait = "0.1"
+futures-util = "0.3"
 directories = "6.0"
 sha2 = "0.10"            # spec + evidence content hashing (journal provenance)
 

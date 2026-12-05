@@ -282,6 +282,11 @@ pub struct ModelResponse {
 pub trait ModelInvoker: Send + Sync {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError>;
 
+    /// Whether this invoker consumes provider responses as a stream.
+    fn streams_responses(&self) -> bool {
+        false
+    }
+
     /// Candidate model identifiers for a tier (journaled in RoutingDecision).
     fn tier_candidates(&self, _tier: &str) -> Vec<String> {
         Vec::new()
@@ -656,10 +661,39 @@ impl NodeCtx<'_> {
             remaining_token_budget: self.remaining_tokens,
         };
         let started = Instant::now();
-        let response = self.invoker.complete(&request).await?;
-        let latency_ms = response
-            .latency_ms
-            .max(started.elapsed().as_millis() as u64);
+        let result = self.invoker.complete(&request).await;
+        // A terminal receipt is billable even when its content was rejected.
+        // Errors without a receipt carry no known provider usage.
+        let mut call = match &result {
+            Ok(response) => wire::ModelCallRecord {
+                provider: response.provider.clone(),
+                model: response.model.clone(),
+                input_tokens: response.input_tokens,
+                output_tokens: response.output_tokens,
+                cost_usd: response.cost_usd,
+                latency_ms: response.latency_ms,
+                ..Default::default()
+            },
+            Err(ModelError::RejectedResponse {
+                provider,
+                model,
+                input_tokens,
+                output_tokens,
+                ..
+            }) => wire::ModelCallRecord {
+                provider: provider.clone(),
+                model: model.clone(),
+                input_tokens: *input_tokens,
+                output_tokens: *output_tokens,
+                ..Default::default()
+            },
+            Err(_) => return result.map_err(Into::into),
+        };
+        call.node_id = self.node.id.clone();
+        call.purpose = purpose.to_owned();
+        call.latency_ms = call.latency_ms.max(started.elapsed().as_millis() as u64);
+        call.streamed = self.invoker.streams_responses();
+        call.request_sha256 = request_sha256;
 
         self.records
             .push(Event::RoutingDecision(wire::RoutingDecision {
@@ -669,8 +703,8 @@ impl NodeCtx<'_> {
                     .model_tier
                     .clone()
                     .unwrap_or_else(|| "balanced".to_owned()),
-                chosen_provider: response.provider.clone(),
-                chosen_model: response.model.clone(),
+                chosen_provider: call.provider.clone(),
+                chosen_model: call.model.clone(),
                 escalation_level: self.escalation_level,
                 reason: if self.escalation_level == 0 {
                     "policy".to_owned()
@@ -679,19 +713,8 @@ impl NodeCtx<'_> {
                 },
                 considered: self.invoker.tier_candidates(&self.effective_tier),
             }));
-        self.records.push(Event::ModelCall(wire::ModelCallRecord {
-            node_id: self.node.id.clone(),
-            provider: response.provider.clone(),
-            model: response.model.clone(),
-            purpose: purpose.to_owned(),
-            input_tokens: response.input_tokens,
-            output_tokens: response.output_tokens,
-            cost_usd: response.cost_usd,
-            latency_ms,
-            streamed: false,
-            request_sha256,
-        }));
-        Ok(response)
+        self.records.push(Event::ModelCall(call));
+        result.map_err(Into::into)
     }
 
     fn param_str(&self, key: &str) -> Option<String> {

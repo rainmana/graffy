@@ -36,13 +36,14 @@ use graffy_core::{
 use graffy_providers::{ProviderKind, TierBinding, bindings_from_env};
 use std::{
     collections::{BTreeSet, HashMap},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
 };
 use wire::run_event::Event;
@@ -305,6 +306,7 @@ fn assert_released_run(
         "no provider call completed, so nothing about the live path was exercised\n{said}"
     );
     for call in &calls {
+        assert!(call.streamed, "the live adapter must consume a stream");
         let target = format!("{}:{}", call.provider, call.model);
         assert!(
             targets.contains(&target),
@@ -466,7 +468,7 @@ fn a_live_test_refuses_bindings_from_the_other_family() {
 /// A non-offline `graffy run` whose provider configuration is only what the
 /// test binds: a developer's real bindings, output caps or proxy settings must
 /// not change what a hermetic test exercises.
-fn hermetic_run(home: &Sandbox, ollama_base_url: &str, bindings: &[(&str, &str)]) -> Output {
+fn hermetic_command(home: &Sandbox, ollama_base_url: &str, bindings: &[(&str, &str)]) -> Command {
     let mut command = home.cmd();
     for (name, _) in std::env::vars_os() {
         let upper = name.to_string_lossy().to_ascii_uppercase();
@@ -481,9 +483,8 @@ fn hermetic_run(home: &Sandbox, ollama_base_url: &str, bindings: &[(&str, &str)]
         .envs(bindings.iter().copied())
         .env("OLLAMA_API_BASE_URL", ollama_base_url)
         .env("NO_PROXY", "127.0.0.1")
-        .args(["run", GRAPH_ID, "--prompt", PROMPT])
-        .output()
-        .unwrap()
+        .args(["run", GRAPH_ID, "--prompt", PROMPT]);
+    command
 }
 
 /// The first test in the suite to reach the real provider adapter through the
@@ -507,7 +508,9 @@ fn unreachable_provider_fails_loudly_and_releases_nothing() {
     let home = Sandbox::new();
     // Not a model name: nothing ever serves it.
     let target = "ollama:no-model-is-served-here";
-    let out = hermetic_run(&home, &base_url, &[("GRAFFY_MODEL_BALANCED", target)]);
+    let out = hermetic_command(&home, &base_url, &[("GRAFFY_MODEL_BALANCED", target)])
+        .output()
+        .unwrap();
     let said = transcript(&out);
 
     assert!(!out.status.success(), "{said}");
@@ -549,8 +552,8 @@ const STUB_INPUT_TOKENS: u64 = 12;
 const STUB_OUTPUT_TOKENS: u64 = 3;
 const STUB_REPLY: &str = "PASS. Stub reply: the message was received.";
 
-/// A loopback stand-in for Ollama: answers every non-streaming `/api/chat`
-/// with one canned reply in the response shape rig-core 0.42 parses, and keeps
+/// A loopback stand-in for Ollama: answers every streaming `/api/chat`
+/// with a canned NDJSON reply in the response shape rig-core 0.42 parses, and keeps
 /// the request bodies it was sent. The reply opens with PASS so the verify
 /// node's reviewer call reads it as a pass without the stub having to
 /// recognise graffy's prompts.
@@ -558,7 +561,9 @@ const STUB_REPLY: &str = "PASS. Stub reply: the message was received.";
 /// It is NOT evidence that graffy works with Ollama — only the ignored live
 /// test can show that. It exists so the acceptance check the live tests rely
 /// on runs in every offline gate instead of rotting unexecuted.
-fn spawn_stub_ollama() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+fn spawn_stub_ollama(
+    displayed: mpsc::Receiver<()>,
+) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -567,10 +572,16 @@ fn spawn_stub_ollama() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
         for connection in listener.incoming() {
             let mut connection = connection.unwrap();
             let request = read_json_request(&mut connection);
+            let first = serde_json::json!({
+                "model": request["model"],
+                "created_at": "1970-01-01T00:00:00Z",
+                "message": { "role": "assistant", "content": "PASS" },
+                "done": false,
+            });
             let reply = serde_json::json!({
                 "model": request["model"],
                 "created_at": "1970-01-01T00:00:00Z",
-                "message": { "role": "assistant", "content": STUB_REPLY },
+                "message": { "role": "assistant", "content": &STUB_REPLY[4..] },
                 "done": true,
                 "done_reason": "stop",
                 "total_duration": 1,
@@ -581,14 +592,30 @@ fn spawn_stub_ollama() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
                 "eval_duration": 1,
             })
             .to_string();
-            seen.lock().unwrap().push(request);
+            let first_request = {
+                let mut requests = seen.lock().unwrap();
+                requests.push(request);
+                requests.len() == 1
+            };
             write!(
                 connection,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{reply}",
-                reply.len()
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                first.to_string().len() + reply.len() + 2
             )
             .unwrap();
+            if first_request {
+                displayed
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("CLI must report progress before more bytes are sent");
+            }
+            writeln!(connection, "{first}").unwrap();
+            if first_request {
+                displayed
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("CLI must report progress before more bytes are sent");
+            }
+            writeln!(connection, "{reply}").unwrap();
         }
     });
     (base_url, requests)
@@ -625,9 +652,10 @@ fn read_json_request(connection: &mut TcpStream) -> serde_json::Value {
 /// and the run totals record.
 #[test]
 fn stub_provider_run_passes_the_live_acceptance_check() {
-    let (base_url, requests) = spawn_stub_ollama();
+    let (advance, displayed) = mpsc::channel();
+    let (base_url, requests) = spawn_stub_ollama(displayed);
     let home = Sandbox::new();
-    let out = hermetic_run(
+    let mut process = hermetic_command(
         &home,
         &base_url,
         &[
@@ -636,7 +664,29 @@ fn stub_provider_run_passes_the_live_acceptance_check() {
             ("GRAFFY_MODEL_FRONTIER", "ollama:stub-frontier"),
             ("GRAFFY_MAX_OUTPUT_TOKENS_BALANCED", "321"),
         ],
-    );
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let stderr = process.stderr.take().unwrap();
+    let observed = std::thread::spawn(move || {
+        let mut transcript = String::new();
+        let mut expected = ["draft · waiting for model", "draft · 4 text bytes received"]
+            .into_iter()
+            .peekable();
+        for line in BufReader::new(stderr).lines() {
+            let line = line.unwrap();
+            if expected.next_if(|marker| line.contains(marker)).is_some() {
+                advance.send(()).unwrap();
+            }
+            transcript.push_str(&line);
+            transcript.push('\n');
+        }
+        transcript
+    });
+    let mut out = process.wait_with_output().unwrap();
+    out.stderr = observed.join().unwrap().into_bytes();
     let mut bindings = HashMap::new();
     for (tier, model) in [("balanced", "stub-balanced"), ("frontier", "stub-frontier")] {
         bindings.insert(tier.to_owned(), binding(ProviderKind::Ollama, model));
@@ -654,15 +704,69 @@ fn stub_provider_run_passes_the_live_acceptance_check() {
     // nothing escalates to the frontier binding.
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
+    let progress = String::from_utf8_lossy(&out.stderr);
+    assert!(progress.contains("waiting for model"), "{progress}");
+    assert!(progress.contains("4 text bytes received"), "{progress}");
+    assert!(!progress.contains(STUB_REPLY), "{progress}");
     assert_eq!(usage.calls, 2);
     assert_eq!(usage.input_tokens, 2 * STUB_INPUT_TOKENS);
     assert_eq!(usage.output_tokens, 2 * STUB_OUTPUT_TOKENS);
     for request in requests.iter() {
         assert_eq!(request["model"], "stub-balanced");
-        assert_eq!(request["stream"], false);
+        assert_eq!(request["stream"], true);
         assert_eq!(
             request["options"]["num_predict"], 321,
             "GRAFFY_MAX_OUTPUT_TOKENS_BALANCED must reach the provider as the per-call cap"
         );
+    }
+}
+
+#[test]
+fn rejected_stream_keeps_terminal_usage_and_releases_nothing() {
+    for damaged in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let request = read_json_request(&mut connection);
+            let mut body = String::new();
+            if damaged {
+                let partial = serde_json::json!({
+                    "model": request["model"], "message": {"role":"assistant","content":"unreleased partial"},
+                    "created_at":"1970-01-01T00:00:00Z", "done": false
+                });
+                body.push_str(&format!("{partial}\n{{bad-frame\n"));
+            }
+            let receipt = serde_json::json!({
+                "model": request["model"], "message": {"role":"assistant","content":""},
+                "created_at":"1970-01-01T00:00:00Z", "done":true, "done_reason":"stop",
+                "prompt_eval_count":12, "eval_count":3
+            });
+            body.push_str(&format!("{receipt}\n"));
+            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let home = Sandbox::new();
+        let out = hermetic_command(&home, &url, &[("GRAFFY_MODEL_BALANCED", "ollama:stub")])
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert!(!out.status.success(), "{}", transcript(&out));
+        let events = JournalReader::read_all(&home.journals()[0]).unwrap();
+        let calls = model_calls(&events);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            (&*calls[0].provider, &*calls[0].model, &*calls[0].purpose),
+            ("ollama", "stub", "draft")
+        );
+        assert!(calls[0].streamed);
+        assert_eq!((calls[0].input_tokens, calls[0].output_tokens), (12, 3));
+        let finished = run_finished(&events).unwrap();
+        assert_eq!(finished.status, wire::RunStatus::Failed as i32);
+        assert_eq!(
+            (finished.total_input_tokens, finished.total_output_tokens),
+            (12, 3)
+        );
+        assert!(released_answers(&events).is_empty());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("unreleased partial"));
     }
 }

@@ -135,7 +135,7 @@ $ cargo run -- replay <kept-home>/runs/<run>.journal --events
 ## What it does not cover
 
 One turn of one graph. It does not test model quality, multi-turn sessions,
-tool calls, cancellation, timeouts, rate limits, streaming, or pricing
+tool calls, cancellation, timeouts, rate limits, or pricing
 (`cost_usd` is still an honest zero — there are no price tables).
 
 ## The hermetic half
@@ -148,7 +148,7 @@ and nothing leaving the machine:
   non-zero naming a provider error, and the journal records a failed run with no
   model call, no tokens and no released answer.
 - `stub_provider_run_passes_the_live_acceptance_check` points the Ollama
-  binding at a loopback stub that returns a canned reply. It runs the same
+  binding at a loopback stub that streams a canned reply in stages. The CLI must show a wait and then a byte count before the response completes. It runs the same
   acceptance check the live tests use, so that check cannot silently rot, and
   it shows that the per-tier output cap reaches the wire and that reported usage
   reaches the journal. The stub is **not** evidence that graffy works with
