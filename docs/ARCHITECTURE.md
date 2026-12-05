@@ -69,7 +69,13 @@ Operational `SupportLevel` is separate from study-level `McwEvidenceLayer`.
 Verification first checks receipts and support, then asks the configured reviewer
 about the original request, draft and consumed source IUs. That provider may differ
 from the drafter. This is lineage plus judgment, not deterministic claim entailment.
-The generic research slot is a no-op. Intake records one whole-prompt IU.
+Intake records one whole-prompt IU. In the default and gated conversations the
+research node resolves the local `GRAFFY_RESEARCH_TOOL` binding through the
+tool plane. It checks the live tool annotations and sends the current message
+as a single string argument. A successful result produces an observational
+MCP artifact and a `research-result` IU. The draft consumes that IU through
+`context_roles`, which also makes its source available to the verifier.
+Leaving the binding unset collects no external evidence.
 
 ## MCW measurement boundary
 

@@ -173,6 +173,7 @@ impl Sandbox {
         command
             .env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
+            .env_remove("GRAFFY_RESEARCH_TOOL")
             .stdin(Stdio::null());
         command
     }

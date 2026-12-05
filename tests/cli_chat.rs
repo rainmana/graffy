@@ -36,6 +36,7 @@ impl Sandbox {
             .env_remove("GRAFFY_ROUTER_MIN_CONFIDENCE")
             // So is the context limit: unset, the graph's budget decides.
             .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
+            .env_remove("GRAFFY_RESEARCH_TOOL")
             .envs(env.iter().copied())
             .arg("chat")
             .arg("--offline")
@@ -91,6 +92,150 @@ fn delivered(events: &[wire::RunEvent]) -> usize {
             |e| matches!(&e.event, Some(Event::BoundaryEvent(b)) if b.visibility == "delivered"),
         )
         .count()
+}
+
+fn register_research_fixture(h: &Sandbox, option: &str) {
+    let stdio = format!("python3 crates/graffy-mcp/tests/fixture/mini_server.py {option}");
+    let output = Command::new(env!("CARGO_BIN_EXE_graffy"))
+        .env("GRAFFY_HOME", &h.0)
+        .env_remove("GRAFFY_DATA_DIR")
+        .args([
+            "mcp",
+            "add",
+            "fixture",
+            "--stdio",
+            &stdio,
+            "--no-facades",
+            "--skip-interview",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", err(&output));
+}
+
+#[test]
+fn chat_research_links_the_stdio_result_to_the_draft() {
+    let h = Sandbox::new();
+    register_research_fixture(&h, "");
+    let first = h.chat(&[], "private earlier message\n");
+    let session = session_of(&first);
+    let prompt = "Which shelf holds \"café\"?";
+    let chat = h.chat_env(
+        &["--session", &session],
+        prompt,
+        &[("GRAFFY_RESEARCH_TOOL", "fixture/echo")],
+    );
+    assert!(chat.status.success(), "{}", err(&chat));
+    let result = format!("fixture-echo: {prompt}");
+    assert!(out(&chat).contains(&result));
+    let runs = h.runs();
+    assert_eq!(runs.len(), 2);
+    assert!(
+        !runs[0]
+            .1
+            .iter()
+            .any(|e| matches!(e.event, Some(Event::ToolCall(_))))
+    );
+    let events = &runs[1].1;
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Some(Event::ToolCall(c)) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 1);
+    let call = calls[0];
+    assert!(call.success);
+    assert_eq!(
+        (&*call.node_id, &*call.tool_name),
+        ("ground", "fixture/echo")
+    );
+    let args = serde_json::json!({"message": prompt}).to_string();
+    assert_eq!(
+        call.args_sha256,
+        graffy_core::exec::sha256_hex(args.as_bytes())
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.event, Some(Event::EvidenceRecorded(a))
+        if a.id == call.result_evidence_id
+        && a.kind == graffy_proto::mcw::v1::EvidenceKind::McpResult as i32
+        && a.level == graffy_proto::mcw::v1::SupportLevel::Observational as i32
+        && a.content_hash == graffy_core::exec::sha256_hex(result.as_bytes())))
+    );
+    for role in ["research-result", "draft"] {
+        assert!(events.iter().any(|e| matches!(&e.event, Some(Event::IuRecorded(iu))
+            if iu.attributes.get("role").is_some_and(|r| r == role)
+            && iu.payload_text.contains(&result) && iu.evidence_ids.contains(&call.result_evidence_id))));
+    }
+    assert_eq!(delivered(events), 1);
+}
+
+#[test]
+fn failed_research_releases_no_answer_and_creates_no_source_receipt() {
+    let too_large = "x".repeat(16 * 1024);
+    for (option, tool, prompt, expected, dispatched) in [
+        (
+            "--destructive",
+            "echo",
+            "lookup",
+            "read-only annotation",
+            false,
+        ),
+        ("", "absent", "lookup", "not advertised", false),
+        (
+            "--tool-error",
+            "echo",
+            "lookup",
+            "reported an MCP error",
+            true,
+        ),
+        ("--empty", "echo", "lookup", "no usable evidence", true),
+        ("", "echo", too_large.as_str(), "research limit", true),
+    ] {
+        let h = Sandbox::new();
+        register_research_fixture(&h, option);
+        let binding = format!("fixture/{tool}");
+        let chat = h.chat_env(&[], prompt, &[("GRAFFY_RESEARCH_TOOL", &binding)]);
+        assert!(!chat.status.success());
+        assert!(
+            err(&chat).contains(expected),
+            "{} {}",
+            out(&chat),
+            err(&chat)
+        );
+        let runs = h.runs();
+        assert_eq!(runs.len(), 1);
+        let events = &runs[0].1;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(&e.event, Some(Event::RunFinished(done))
+            if done.status == wire::RunStatus::Failed as i32))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(&e.event, Some(Event::ToolCall(c))
+            if !c.success && c.result_evidence_id.is_empty()))
+                .count(),
+            usize::from(dispatched)
+        );
+        assert!(!events.iter().any(|e| matches!(
+            &e.event,
+            Some(Event::ModelCall(_))
+                | Some(Event::ToolCall(wire::ToolCallRecord { success: true, .. }))
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(&e.event, Some(Event::EvidenceRecorded(a))
+            if a.kind == graffy_proto::mcw::v1::EvidenceKind::McpResult as i32))
+        );
+        assert_eq!(delivered(events), 0);
+    }
 }
 fn session_of(o: &Output) -> String {
     out(o)
@@ -246,6 +391,7 @@ fn check_abandoned_approval(
     let o = Command::new("python3")
         .env("GRAFFY_HOME", &h.0)
         .env("GRAFFY_CONTEXT_MAX_BYTES", "512")
+        .env_remove("GRAFFY_RESEARCH_TOOL")
         .env_remove("GRAFFY_DATA_DIR")
         .args([driver, "30", env!("CARGO_BIN_EXE_graffy")])
         .args(["chat", "--offline", "--graph", graph, "---"])

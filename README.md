@@ -99,7 +99,7 @@ $ graffy graph list
 $ graffy run graffy.builtin.conversation --prompt "hello" --offline
 ```
 
-`--offline` uses a deterministic echo invoker. With this tool-free built-in it exercises the real compiler, executor, journal, registry, and optional TUI without making a model or network call; it is a demo/test mode, not a useful model response. It disables model calls, not MCP execution: a graph containing `tool.invoke` nodes still connects to and invokes its registered servers.
+`--offline` uses a deterministic echo model. With `GRAFFY_RESEARCH_TOOL` unset, the default conversation exercises the real compiler, executor, journal, registry, and optional TUI locally. Graphs with `tool.invoke` nodes or an explicitly bound research source still call their MCP servers.
 
 The run prints its journal path. Inspect it in plain text or in the TUI:
 
@@ -400,6 +400,21 @@ When the server provides no prompt-based usage knowledge and registration is int
 
 Only complete MCP tool responses containing text or structured JSON are handled today. Streamable HTTP transport, elicitation/input-required responses, and MCP tasks are not yet implemented.
 
+### Ground a conversation with an MCP tool
+
+Set `GRAFFY_RESEARCH_TOOL` to one registered `server/tool` to send the current message to that tool at the ground step of each default or gated conversation turn. This works in plain chat, TUI chat, and `run`. The tool receives only the current message. The configured drafting and reviewing models receive the returned evidence.
+
+Try it from the repository root with the included echo server and an offline model:
+
+```sh
+graffy mcp add fixture --stdio "python3 crates/graffy-mcp/tests/fixture/mini_server.py" --no-facades --skip-interview
+GRAFFY_RESEARCH_TOOL=fixture/echo graffy chat --offline
+```
+
+In PowerShell, set `$env:GRAFFY_RESEARCH_TOOL = 'fixture/echo'` before starting chat. The fixture returns `fixture-echo:` followed by your message. `--offline` selects the echo **model**; an explicitly bound MCP tool still runs. Leave the variable unset for ordinary chat.
+
+Graffy checks the tool's live read-only annotation before each lookup. It puts the message into the tool's one required string field (or its sole string field if all fields are optional). A successful text or structured JSON result up to 16 KiB becomes an L1 observation linked to the draft. A failed lookup stops the turn before drafting. A custom graph can opt in with `source = "mcp.research"` on its research node and `context_roles = "research-result"` on its model node.
+
 ## TUI controls
 
 ### Chat view (`graffy chat --tui`)
@@ -495,7 +510,7 @@ Normal executor runs can journal the graph ID/version, graffy version, graph-spe
 
 The project is intentionally pre-alpha. The main implementation boundaries are:
 
-- The generic `research` node is currently a structural no-op; it does not independently browse, query memory, or call MCP. Concrete MCP access works through generated `tool.invoke` facade graphs.
+- Research supports one explicitly bound read-only MCP query tool. Memory recall, automatic source selection, and multi-source synthesis remain open.
 - The `intake` node records the complete prompt as one L1 goal IU; it does not yet perform the decomposition described by the built-in graph prose.
 - Reviewers receive the original request and source IUs already consumed by the draft, through the graph-configured reviewer provider. Receipt/support checks are deterministic; claim entailment remains model-judged. Prompt receipts alone do not prove factual claims.
 - `policy.routing.on_quality_fail` accepts `escalate` or `halt`. Different tiers use a different provider/model only when environment bindings make them different.
