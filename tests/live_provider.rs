@@ -719,3 +719,53 @@ fn stub_provider_run_passes_the_live_acceptance_check() {
         );
     }
 }
+
+#[test]
+fn rejected_stream_keeps_terminal_usage_and_releases_nothing() {
+    for damaged in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let request = read_json_request(&mut connection);
+            let mut body = String::new();
+            if damaged {
+                let partial = serde_json::json!({
+                    "model": request["model"], "message": {"role":"assistant","content":"unreleased partial"},
+                    "created_at":"1970-01-01T00:00:00Z", "done": false
+                });
+                body.push_str(&format!("{partial}\n{{bad-frame\n"));
+            }
+            let receipt = serde_json::json!({
+                "model": request["model"], "message": {"role":"assistant","content":""},
+                "created_at":"1970-01-01T00:00:00Z", "done":true, "done_reason":"stop",
+                "prompt_eval_count":12, "eval_count":3
+            });
+            body.push_str(&format!("{receipt}\n"));
+            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let home = Sandbox::new();
+        let out = hermetic_command(&home, &url, &[("GRAFFY_MODEL_BALANCED", "ollama:stub")])
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert!(!out.status.success(), "{}", transcript(&out));
+        let events = JournalReader::read_all(&home.journals()[0]).unwrap();
+        let calls = model_calls(&events);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            (&*calls[0].provider, &*calls[0].model, &*calls[0].purpose),
+            ("ollama", "stub", "draft")
+        );
+        assert!(calls[0].streamed);
+        assert_eq!((calls[0].input_tokens, calls[0].output_tokens), (12, 3));
+        let finished = run_finished(&events).unwrap();
+        assert_eq!(finished.status, wire::RunStatus::Failed as i32);
+        assert_eq!(
+            (finished.total_input_tokens, finished.total_output_tokens),
+            (12, 3)
+        );
+        assert!(released_answers(&events).is_empty());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("unreleased partial"));
+    }
+}

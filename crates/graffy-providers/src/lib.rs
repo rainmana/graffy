@@ -265,12 +265,47 @@ fn output_token_limit(request: &ModelRequest, configured_limit: u64) -> Result<u
     Ok(configured_limit.min(remaining - input_reserve))
 }
 
+/// Receiving the terminal record establishes usage independently of whether
+/// all text frames could be decoded.
+#[derive(Debug)]
+struct CompletedStream {
+    text: Result<String, String>,
+    usage: rig_core::completion::Usage,
+}
+
+impl CompletedStream {
+    fn into_response(
+        self,
+        provider: &str,
+        model: &str,
+        latency_ms: u64,
+    ) -> Result<ModelResponse, ModelError> {
+        let text = self.text.map_err(|reason| ModelError::RejectedResponse {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            input_tokens: self.usage.input_tokens,
+            output_tokens: self.usage.output_tokens,
+            reason,
+        })?;
+        Ok(ModelResponse {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            text,
+            input_tokens: self.usage.input_tokens,
+            output_tokens: self.usage.output_tokens,
+            // No price table is configured.
+            cost_usd: 0.0,
+            latency_ms,
+        })
+    }
+}
+
 async fn send_request<M>(
     model: M,
     request: &ModelRequest,
     output_limit: u64,
     progress: &ModelProgress,
-) -> Result<(String, u64, u64), ModelError>
+) -> Result<CompletedStream, ModelError>
 where
     M: CompletionModel + Clone,
 {
@@ -292,19 +327,20 @@ where
             Ok(StreamedAssistantContent::Text(delta)) => call.received(delta.text.len()),
             Ok(StreamedAssistantContent::Final(final_record)) => usage = Some(final_record.usage),
             Ok(_) => {}
-            Err(err) => frame_error = Some(provider_err(err)),
+            Err(err) => frame_error = Some(err.to_string()),
         }
     }
-    // A malformed frame can be followed by more frames. Drain the stream,
-    // but never pass a response with missing content to the release gate.
-    if let Some(err) = frame_error {
-        return Err(err);
+    let Some(usage) = usage else {
+        return Err(ModelError::Provider(frame_error.unwrap_or_else(|| {
+            "model stream ended before the provider confirmed completion".to_owned()
+        })));
+    };
+    if let Some(reason) = frame_error {
+        return Ok(CompletedStream {
+            text: Err(reason),
+            usage,
+        });
     }
-    let usage = usage.ok_or_else(|| {
-        ModelError::Provider(
-            "model stream ended before the provider confirmed completion".to_owned(),
-        )
-    })?;
 
     let mut text = String::new();
     for content in &response.choice {
@@ -315,12 +351,12 @@ where
             text.push_str(&t.text);
         }
     }
-    if text.is_empty() {
-        return Err(ModelError::Provider(
-            "model returned no text content".to_owned(),
-        ));
-    }
-    Ok((text, usage.input_tokens, usage.output_tokens))
+    let text = if text.is_empty() {
+        Err("model returned no text content".to_owned())
+    } else {
+        Ok(text)
+    };
+    Ok(CompletedStream { text, usage })
 }
 
 #[async_trait::async_trait]
@@ -343,7 +379,7 @@ impl ModelInvoker for RigInvoker {
         let limit = self.output_limits[&request.tier];
         let model = &binding.model;
         let started = Instant::now();
-        let (text, input_tokens, output_tokens) = match client {
+        let stream = match client {
             ClientHandle::Anthropic(c) => {
                 send_request(c.completion_model(model), request, limit, &self.progress).await?
             }
@@ -361,17 +397,11 @@ impl ModelInvoker for RigInvoker {
             }
         };
 
-        Ok(ModelResponse {
-            provider: binding.provider.name().to_owned(),
-            model: binding.model.clone(),
-            text,
-            input_tokens,
-            output_tokens,
-            // Honest zero: price tables land with the eval phase; recording a
-            // guessed cost would poison every budget and benchmark after it.
-            cost_usd: 0.0,
-            latency_ms: started.elapsed().as_millis() as u64,
-        })
+        stream.into_response(
+            binding.provider.name(),
+            model,
+            started.elapsed().as_millis() as u64,
+        )
     }
 
     fn streams_responses(&self) -> bool {
@@ -474,7 +504,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(response.0, "PASS");
+        assert_eq!(response.text.unwrap(), "PASS");
         assert_eq!(model.requests.lock().unwrap()[0].max_tokens, Some(4096));
     }
 
@@ -563,22 +593,14 @@ mod tests {
             &self,
             request: &graffy_core::exec::ModelRequest,
         ) -> Result<graffy_core::exec::ModelResponse, graffy_core::error::ModelError> {
-            let (text, input_tokens, output_tokens) = super::send_request(
+            super::send_request(
                 self.clone(),
                 request,
                 super::DEFAULT_MAX_OUTPUT_TOKENS,
                 &ModelProgress::default(),
             )
-            .await?;
-            Ok(graffy_core::exec::ModelResponse {
-                provider: "fixture".into(),
-                model: "capped".into(),
-                text,
-                input_tokens,
-                output_tokens,
-                cost_usd: 0.0,
-                latency_ms: 0,
-            })
+            .await?
+            .into_response("fixture", "capped", 0)
         }
     }
 
