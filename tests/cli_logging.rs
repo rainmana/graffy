@@ -29,6 +29,7 @@ impl Sandbox {
         let mut c = Command::new(env!("CARGO_BIN_EXE_graffy"));
         c.env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
+            .env_remove("GRAFFY_RESEARCH_TOOL")
             // Only what a test passes in decides the filter and the bindings.
             .env_remove("RUST_LOG");
         for (key, _) in std::env::vars() {

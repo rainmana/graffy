@@ -55,7 +55,7 @@ def main():
                             },
                             "annotations": {
                                 "readOnlyHint": True,
-                                "destructiveHint": False,
+                                "destructiveHint": "--destructive" in sys.argv,
                             },
                         }
                     ]
@@ -96,12 +96,14 @@ def main():
             params = msg.get("params") or {}
             args = params.get("arguments") or {}
             text = "fixture-echo: " + str(args.get("message", "(no message)"))
+            if "--empty" in sys.argv:
+                text = ""
             send({
                 "jsonrpc": "2.0",
                 "id": mid,
                 "result": {
                     "content": [{"type": "text", "text": text}],
-                    "isError": False,
+                    "isError": "--tool-error" in sys.argv,
                 },
             })
         elif method == "ping":

@@ -1803,10 +1803,10 @@ async fn cmd_rate(
     Ok(())
 }
 
-/// Connect the MCP servers a spec's tool.invoke nodes reference (design doc
-/// §5: specs name servers logically; the store binds transports).
+/// Connect servers named by tool.invoke nodes and the optional local binding
+/// for graphs that declare an MCP research source.
 async fn build_tool_plane(spec: &GraphSpec) -> anyhow::Result<Option<Arc<dyn ToolInvoker>>> {
-    let needed: std::collections::BTreeSet<String> = spec
+    let mut needed: std::collections::BTreeSet<String> = spec
         .nodes
         .iter()
         .filter(|n| n.kind == "tool.invoke")
@@ -1817,6 +1817,28 @@ async fn build_tool_plane(spec: &GraphSpec) -> anyhow::Result<Option<Arc<dyn Too
                 .map(str::to_owned)
         })
         .collect();
+    let mut research = None;
+    if spec
+        .nodes
+        .iter()
+        .any(|n| n.kind == "research" && graffy_core::exec::uses_mcp_research(&n.params))
+        && let Some(raw) = std::env::var_os("GRAFFY_RESEARCH_TOOL")
+    {
+        let (server, tool) = raw
+            .to_str()
+            .and_then(|s| s.split_once('/'))
+            .filter(|(s, t)| !s.trim().is_empty() && !t.trim().is_empty() && !t.contains('/'))
+            .ok_or_else(|| {
+                anyhow::anyhow!("GRAFFY_RESEARCH_TOOL must name one registered server/tool")
+            })?;
+        let (server, tool) = (server.trim().to_owned(), tool.trim().to_owned());
+        eprintln!(
+            "research: each turn on '{}' sends its current message to {server}/{tool}",
+            spec.graph.id
+        );
+        needed.insert(server.clone());
+        research = Some((server, tool));
+    }
     if needed.is_empty() {
         return Ok(None);
     }
@@ -1845,7 +1867,10 @@ async fn build_tool_plane(spec: &GraphSpec) -> anyhow::Result<Option<Arc<dyn Too
         "tool plane: connecting {}",
         needed.iter().cloned().collect::<Vec<_>>().join(", ")
     );
-    let invoker = RegistryToolInvoker::connect_all(bindings).await?;
+    let mut invoker = RegistryToolInvoker::connect_all(bindings).await?;
+    if let Some((server, tool)) = research {
+        invoker = invoker.with_research_source(server, tool);
+    }
     Ok(Some(Arc::new(invoker)))
 }
 

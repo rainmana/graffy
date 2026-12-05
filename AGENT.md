@@ -181,7 +181,9 @@ critical path.
   `docs/mcw/alpha6-adaptation.md`; the instrument remains draft. Preserve pinned
   anchors and the historical author review. Do not equate run success, same-mode
   non-recurrence, or a delivery receipt with target repair or human understanding.
-- The generic research node is a no-op. Intake uses a whole-prompt IU.
+- The conversation research node can query one locally bound read-only MCP tool
+  (`GRAFFY_RESEARCH_TOOL=server/tool`). The draft consumes its `research-result`
+  IU and inherits the MCP receipt. Intake uses a whole-prompt IU.
   `graffy-mcw` exports vocabulary; `graffy-agents` and `graffy-evals` are scaffolds.
   FTS/vectors/temporal recall, learned lessons, model raters, fine-grained claim
   grounding, executable repair graphs, pricing and bundles remain future work.
