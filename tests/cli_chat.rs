@@ -215,18 +215,47 @@ fn piped_chat_lines_are_never_read_as_approvals() {
 #[test]
 fn a_line_typed_after_an_abandoned_approval_is_the_next_chat_message() {
     let h = Sandbox::new();
+    check_abandoned_approval(&h, GATED, &["interrupt"], wire::RunStatus::Cancelled);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_line_typed_after_an_approval_deadline_is_the_next_chat_message() {
+    let h = Sandbox::new();
+    let mut spec =
+        GraphSpec::from_toml_str(include_str!("../graphs/conversation.gated.toml")).unwrap();
+    spec.policy.budget.max_seconds = Some(3);
+    let path = h.0.join("deadline.toml");
+    std::fs::write(&path, spec.to_toml_string().unwrap()).unwrap();
+    check_abandoned_approval(
+        &h,
+        path.to_str().unwrap(),
+        &[],
+        wire::RunStatus::BudgetExhausted,
+    );
+}
+
+#[cfg(unix)]
+fn check_abandoned_approval(
+    h: &Sandbox,
+    graph: &str,
+    steps_at_first_gate: &[&str],
+    expected_status: wire::RunStatus,
+) {
     let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
     let o = Command::new("python3")
         .env("GRAFFY_HOME", &h.0)
+        .env("GRAFFY_CONTEXT_MAX_BYTES", "512")
         .env_remove("GRAFFY_DATA_DIR")
         .args([driver, "30", env!("CARGO_BIN_EXE_graffy")])
-        .args(["chat", "--offline", "--graph", GATED, "---"])
+        .args(["chat", "--offline", "--graph", graph, "---"])
         .args([
             "expect=you> ",
             "send=first\n",
-            // The gate is waiting on the human when Ctrl-C ends the turn.
             "expect=approval required at node 'release'",
-            "interrupt",
+        ])
+        .args(steps_at_first_gate)
+        .args([
             "expect=you> ",
             // Typed at the chat prompt: a message, not a late answer to the
             // gate that was abandoned. Before the fix this line vanished.
@@ -267,7 +296,8 @@ fn a_line_typed_after_an_abandoned_approval_is_the_next_chat_message() {
             })
             .collect()
     };
-    // The interrupted turn recorded no human decision and released nothing.
+    assert!(runs[0].1.iter().any(|e| matches!(&e.event,
+        Some(Event::RunFinished(done)) if done.status == expected_status as i32)));
     assert!(decisions(&runs[0].1).is_empty());
     assert_eq!(delivered(&runs[0].1), 0);
     // The next line ran as its own turn, and only the answer typed at that
@@ -275,6 +305,11 @@ fn a_line_typed_after_an_abandoned_approval_is_the_next_chat_message() {
     assert_eq!(prompt(&runs[1].1).as_deref(), Some("SECOND-MESSAGE"));
     assert_eq!(decisions(&runs[1].1), ["y"]);
     assert_eq!(delivered(&runs[1].1), 1);
+    assert_eq!(runs[0].0.session_id, runs[1].0.session_id);
+    let inputs = draft_inputs(&runs[1].1);
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].contains("human: first"));
+    assert!(inputs[0].len() <= 512);
 }
 
 #[test]
