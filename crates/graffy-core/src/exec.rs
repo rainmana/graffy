@@ -402,6 +402,12 @@ pub struct PreparedToolCall {
 /// with graffy-mcp; tests use mocks.
 #[async_trait::async_trait]
 pub trait ToolInvoker: Send + Sync {
+    /// A local capability check, before external discovery. Assume a custom
+    /// implementation of prepare_research may contact its server.
+    fn may_query_research(&self) -> bool {
+        true
+    }
+
     /// Resolve the locally bound evidence tool against its live read-only metadata.
     /// A plane without a research binding has no external context to contribute.
     async fn prepare_research(&self, _prompt: &str) -> Result<Option<PreparedToolCall>, ToolError> {
@@ -804,14 +810,23 @@ pub fn uses_mcp_research(params: &toml::Table) -> bool {
     params.get("source").and_then(|v| v.as_str()) == Some("mcp.research")
 }
 
+/// Both dispatch and the budget gate use the same local decision.
+fn research_invoker<'a>(
+    node: &CompiledNode,
+    tools: Option<&'a dyn ToolInvoker>,
+) -> Option<&'a dyn ToolInvoker> {
+    tools.filter(|tools| {
+        node.kind == "research" && uses_mcp_research(&node.params) && tools.may_query_research()
+    })
+}
+
 struct ResearchNode;
 
 #[async_trait::async_trait]
 impl NodeBehavior for ResearchNode {
     async fn execute(&self, ctx: &mut NodeCtx<'_>) -> Result<NodeExecutionResult, ExecError> {
         let enabled = uses_mcp_research(&ctx.node.params);
-        if enabled
-            && let Some(invoker) = ctx.tool_invoker
+        if let Some(invoker) = research_invoker(ctx.node, ctx.tool_invoker)
             && let Some(call) = invoker.prepare_research(ctx.prompt).await?
         {
             return invoke_tool(ctx, invoker, call, ToolUse::Research).await;
@@ -1523,7 +1538,10 @@ impl Executor {
         while let Some((ix, facts_in)) = queue.pop_front() {
             queued.remove(&ix);
             let node = graph.node(ix);
-            if matches!(node.kind.as_str(), "model" | "verify" | "tool.invoke")
+            let may_call_externally =
+                matches!(node.kind.as_str(), "model" | "verify" | "tool.invoke")
+                    || research_invoker(node, self.tool_invoker.as_deref()).is_some();
+            if may_call_externally
                 && (policy
                     .budget
                     .max_tokens
