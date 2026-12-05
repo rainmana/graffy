@@ -59,7 +59,7 @@ pub fn assemble(request: &str, history_lines: &[String]) -> String {
 
 /// Bytes an entry adds to an assembled prompt: its line plus one newline.
 fn entry_bytes(actor: &str, content: &str) -> u64 {
-    history_line(actor, content).len() as u64 + 1
+    (actor.len() + ": ".len() + content.len() + 1) as u64
 }
 
 /// Bytes [`assemble`] adds around a non-empty history. Every entry is counted
@@ -219,8 +219,8 @@ pub fn select(
             measured_bytes: prompt_bytes,
         });
     }
-    let costs: Vec<u64> = history.iter().map(|(a, c)| entry_bytes(a, c)).collect();
-    let history_bytes: u64 = costs.iter().sum();
+    let total_turns = history.len();
+    let history_bytes: u64 = history.iter().map(|(a, c)| entry_bytes(a, c)).sum();
     let fixed_bytes = prompt_bytes + FRAMING_BYTES;
     if fixed_bytes + history_bytes <= limit.max_bytes {
         return Ok(Selection {
@@ -231,14 +231,13 @@ pub fn select(
     }
 
     let opening = history.iter().position(|(actor, _)| actor == HUMAN_ACTOR);
-    let opening_bytes = opening.map_or(0, |ix| costs[ix]);
-    // Reserve the disclosure at its largest possible size: the real line names
-    // counts no greater than these, so it can only be shorter.
-    let marker_reserve = entry_bytes(
-        POLICY_ACTOR,
-        &marker(history.len(), history_bytes, limit.max_bytes),
-    );
-    let required = fixed_bytes + opening_bytes + marker_reserve;
+    let opening_bytes = opening.map_or(0, |ix| entry_bytes(&history[ix].0, &history[ix].1));
+    let mut omitted_turns = total_turns - usize::from(opening.is_some());
+    let mut omitted_bytes = history_bytes - opening_bytes;
+    let notice_bytes =
+        |turns, bytes| entry_bytes(POLICY_ACTOR, &marker(turns, bytes, limit.max_bytes));
+    let opening_notice_bytes = notice_bytes(omitted_turns, omitted_bytes);
+    let required = fixed_bytes + opening_bytes + opening_notice_bytes;
     if required > limit.max_bytes {
         return Err(ContextOverflow {
             what: match opening {
@@ -254,23 +253,29 @@ pub fn select(
         });
     }
 
-    let mut room = limit.max_bytes - required;
     let first_candidate = opening.map_or(0, |ix| ix + 1);
-    let mut tail_start = history.len();
-    while tail_start > first_candidate && costs[tail_start - 1] <= room {
-        tail_start -= 1;
-        room -= costs[tail_start];
+    for (actor, content) in history[first_candidate..].iter().rev() {
+        let remaining = omitted_bytes - entry_bytes(actor, content);
+        let with_candidate = fixed_bytes + (history_bytes - remaining);
+        // The notice can only shrink as we keep more turns. Near the limit,
+        // measure its actual counts before dropping an entry that could fit.
+        if with_candidate + opening_notice_bytes > limit.max_bytes
+            && with_candidate + notice_bytes(omitted_turns - 1, remaining) > limit.max_bytes
+        {
+            break;
+        }
+        omitted_turns -= 1;
+        omitted_bytes = remaining;
     }
 
-    let kept_recent = history.len() - tail_start;
-    let kept_bytes = opening_bytes + costs[tail_start..].iter().sum::<u64>();
-    let omitted_turns = history.len() - kept_recent - usize::from(opening.is_some());
-    let omitted_bytes = history_bytes - kept_bytes;
+    let tail_start = omitted_turns + usize::from(opening.is_some());
+    let kept_recent = total_turns - tail_start;
     let notice = (
         POLICY_ACTOR.to_owned(),
         marker(omitted_turns, omitted_bytes, limit.max_bytes),
     );
-    let measured_bytes = fixed_bytes + kept_bytes + entry_bytes(&notice.0, &notice.1);
+    let measured_bytes =
+        fixed_bytes + (history_bytes - omitted_bytes) + entry_bytes(&notice.0, &notice.1);
 
     let mut selected = Vec::with_capacity(kept_recent + 2);
     let mut entries = history.into_iter().enumerate();
@@ -288,7 +293,7 @@ pub fn select(
         omission: Some(Omission {
             omitted_turns,
             omitted_bytes,
-            total_turns: costs.len(),
+            total_turns,
             kept_opening: opening.is_some(),
             kept_recent,
             limit: limit.clone(),
@@ -394,6 +399,30 @@ mod tests {
         );
         assert!(omission.notice().contains("the opening human turn"));
         assert!(omission.notice().contains("GRAFFY_CONTEXT_MAX_BYTES"));
+    }
+
+    #[test]
+    fn an_exact_fit_uses_the_actual_omission_counts() {
+        let limit = ContextLimit::explicit(512);
+        let opening = ("human".to_owned(), "Keep the units metric".to_owned());
+        let omitted = vec![("ai".to_owned(), "é".repeat(200)); 9];
+        let notice = (
+            POLICY_ACTOR.to_owned(),
+            marker(omitted.len(), history_bytes(&omitted), limit.max_bytes),
+        );
+        // Keeping the opening turn, or keeping one more recent turn, changes
+        // the count printed on the notice from two digits to one.
+        for recent in [None, Some(("human".to_owned(), "Newest turn".to_owned()))] {
+            let mut history = vec![opening.clone()];
+            history.extend(omitted.clone());
+            history.extend(recent.clone());
+            let mut expected = vec![opening.clone(), notice.clone()];
+            expected.extend(recent);
+            let prompt = "p".repeat((limit.max_bytes - rendered_bytes("", &expected)) as usize);
+            let selected = select(&prompt, history, &limit).unwrap();
+            assert_eq!(selected.history, expected);
+            assert_eq!(selected.measured_bytes, limit.max_bytes);
+        }
     }
 
     #[test]
