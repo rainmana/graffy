@@ -20,7 +20,7 @@ use thiserror::Error;
 use tokio::process::Command;
 
 use graffy_core::error::ToolError;
-use graffy_core::exec::{ToolInvoker, ToolResponse};
+use graffy_core::exec::{PreparedToolCall, ToolInvoker, ToolResponse};
 use graffy_core::spec::{EdgeSpec, GraphMeta, GraphSpec, NodeSpec, PolicySpec};
 
 use rmcp::ServiceExt;
@@ -111,8 +111,8 @@ impl LiveServer {
         Ok(Self { service })
     }
 
-    /// List every tool with its annotations.
-    pub async fn discover(&self) -> Result<Discovery, McpError> {
+    /// List tools without fetching unrelated prompts or their content.
+    async fn discover_tools(&self) -> Result<Vec<DiscoveredTool>, McpError> {
         let tools = self
             .service
             .list_all_tools()
@@ -133,6 +133,11 @@ impl LiveServer {
                 schema_json: serde_json::to_string(&*tool.input_schema)?,
             });
         }
+        Ok(discovered)
+    }
+
+    pub async fn discover(&self) -> Result<Discovery, McpError> {
+        let tools = self.discover_tools().await?;
         let mut prompts = Vec::new();
         match self.service.list_all_prompts().await {
             Ok(listed) => {
@@ -181,10 +186,7 @@ impl LiveServer {
             }
         }
 
-        Ok(Discovery {
-            tools: discovered,
-            prompts,
-        })
+        Ok(Discovery { tools, prompts })
     }
 
     /// Call a tool; returns (concatenated text, is_error).
@@ -245,6 +247,7 @@ pub struct ServerBinding {
 /// [`ToolInvoker`] over a set of connected servers.
 pub struct RegistryToolInvoker {
     live: HashMap<String, LiveServer>,
+    research: Option<(String, String)>,
 }
 
 impl RegistryToolInvoker {
@@ -257,7 +260,16 @@ impl RegistryToolInvoker {
             let server = LiveServer::connect_stdio(&binding.command, &binding.args).await?;
             live.insert(binding.name, server);
         }
-        Ok(Self { live })
+        Ok(Self {
+            live,
+            research: None,
+        })
+    }
+
+    /// Select one registered tool for graph nodes that opt into MCP research.
+    pub fn with_research_source(mut self, server: String, tool: String) -> Self {
+        self.research = Some((server, tool));
+        self
     }
 
     pub fn server_names(&self) -> Vec<String> {
@@ -276,6 +288,32 @@ impl RegistryToolInvoker {
 
 #[async_trait::async_trait]
 impl ToolInvoker for RegistryToolInvoker {
+    async fn prepare_research(&self, prompt: &str) -> Result<Option<PreparedToolCall>, ToolError> {
+        let Some((server, name)) = &self.research else {
+            return Ok(None);
+        };
+        let live = self.live.get(server).ok_or_else(|| {
+            ToolError::Unavailable(format!("MCP research server '{server}' is not connected"))
+        })?;
+        // A long-lived chat must observe changes to tools and annotations.
+        let tools = live.discover_tools().await.map_err(|e| {
+            ToolError::Call(format!("cannot list research tools on '{server}': {e}"))
+        })?;
+        let tool = tools.iter().find(|t| &t.name == name).ok_or_else(|| {
+            ToolError::Call(format!(
+                "MCP research tool '{server}/{name}' is not advertised"
+            ))
+        })?;
+        let args_json = research_arguments(tool, prompt).map_err(|reason| {
+            ToolError::Call(format!("MCP research tool '{server}/{name}': {reason}"))
+        })?;
+        Ok(Some(PreparedToolCall {
+            server: server.clone(),
+            tool: name.clone(),
+            args_json,
+        }))
+    }
+
     async fn invoke(
         &self,
         server: &str,
@@ -311,6 +349,44 @@ impl ToolInvoker for RegistryToolInvoker {
             latency_ms: started.elapsed().as_millis() as u64,
         })
     }
+}
+
+/// A query goes into a single string field. Other optional fields keep their
+/// server defaults. Tools with richer input contracts use their own facades.
+fn research_arguments(tool: &DiscoveredTool, prompt: &str) -> Result<String, &'static str> {
+    if seed_role(tool, "effector") != "evidence" {
+        return Err("research requires a live read-only annotation and no destructive hint");
+    }
+    let schema: serde_json::Value =
+        serde_json::from_str(&tool.schema_json).map_err(|_| "invalid input schema")?;
+    let unsupported =
+        "expected an object with one required string field, or a single optional string field";
+    let properties = schema
+        .get("properties")
+        .and_then(|v| v.as_object())
+        .ok_or(unsupported)?;
+    if schema["type"] != "object" {
+        return Err(unsupported);
+    }
+    let required = match schema.get("required") {
+        None => &[][..],
+        Some(value) => value.as_array().ok_or(unsupported)?.as_slice(),
+    };
+    let field = match required {
+        [field] => field.as_str(),
+        [] if properties.len() == 1 => properties.keys().next().map(String::as_str),
+        _ => None,
+    }
+    .ok_or(unsupported)?;
+    if properties
+        .get(field)
+        .and_then(|p| p.get("type"))
+        .and_then(|v| v.as_str())
+        != Some("string")
+    {
+        return Err(unsupported);
+    }
+    Ok(serde_json::json!({(field): prompt}).to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +618,25 @@ mod tests {
             destructive,
             schema_json: r#"{"type":"object","properties":{"message":{"type":"string"}}}"#.into(),
         }
+    }
+
+    #[test]
+    fn research_uses_the_query_field_and_leaves_optional_inputs_to_the_server() {
+        let mut search = tool(Some(true), Some(false));
+        search.schema_json = r#"{"type":"object","properties":{"q":{"type":"string"},"limit":{"type":"integer"}},"required":["q"]}"#.into();
+        assert_eq!(
+            research_arguments(&search, "book").unwrap(),
+            r#"{"q":"book"}"#
+        );
+        for schema in [
+            r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}}"#,
+            r#"{"type":"object","properties":{"query":{"type":"integer"}}}"#,
+            r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a","b"]}"#,
+        ] {
+            search.schema_json = schema.into();
+            assert!(research_arguments(&search, "book").is_err());
+        }
+        assert!(research_arguments(&tool(None, None), "book").is_err());
     }
 
     #[test]

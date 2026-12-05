@@ -40,15 +40,17 @@ description = "Records the complete user request as one Information Unit."
 [[node]]
 id = "ground"
 kind = "research"
-description = "Reserved grounding slot; connect concrete tool nodes to collect external evidence."
+description = "Collects evidence from the read-only MCP tool bound for research, when configured."
 [node.params]
-sources = ["memory.recall", "mcp.*"]
+source = "mcp.research"
 
 [[node]]
 id = "draft"
 kind = "model"
 description = "Produces the candidate response from grounded IUs only."
 model_tier = "balanced"
+[node.params]
+context_roles = "research-result"
 
 [[node]]
 id = "verify"

@@ -4,7 +4,9 @@ use std::process::{Command, Stdio};
 
 fn graffy() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_graffy"));
-    command.env_remove("GRAFFY_CONTEXT_MAX_BYTES");
+    command
+        .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
+        .env_remove("GRAFFY_RESEARCH_TOOL");
     command
 }
 

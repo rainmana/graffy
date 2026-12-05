@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Conversation graphs can ground a turn in one registered read-only MCP tool
+  using `GRAFFY_RESEARCH_TOOL=server/tool`. The draft and review share the
+  returned evidence, and the journal links it to the exact tool call.
 - Plain replay, metrics, and the terminal inspector now show an unavailable
   price when the journal contains the provider's zero placeholder. Recorded
   positive amounts still display in USD.
