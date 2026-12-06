@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Set `GRAFFY_CONTEXT_MAX_BYTES_<TIER>` to bound continued history for
+  individual model tiers. Graffy uses the smallest applicable limit for the
+  selected graph, including possible review escalations (#30).
+
 - Continued chats and runs keep explicit human corrections when history
   exceeds its byte limit. If a correction cannot fit, Graffy stops before
   drafting and explains how to proceed (#30).

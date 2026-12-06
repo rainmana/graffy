@@ -28,6 +28,8 @@
 //! acceptance check against a loopback stub so it cannot rot unexecuted. The
 //! stub proves plumbing, not provider compatibility.
 
+mod support;
+
 use graffy_core::{
     exec::sha256_hex,
     journal::{JournalReader, wire},
@@ -92,23 +94,6 @@ impl LivePath {
     }
 }
 
-/// Every tier a run of `spec` can ask a model for: each node's declared tier,
-/// plus the rungs above it on the routing ladder, because a REVISE verdict
-/// escalates up the ladder (`resolve_tier` in graffy-core's executor). A tier
-/// left unbound would turn a judge's REVISE into an `UnboundTier` failure that
-/// says nothing about the provider under test.
-fn tiers_a_run_can_ask_for(spec: &GraphSpec) -> BTreeSet<String> {
-    let ladder = &spec.policy.routing.ladder;
-    let mut tiers = BTreeSet::new();
-    for base in spec.nodes.iter().filter_map(|n| n.model_tier.as_ref()) {
-        tiers.insert(base.clone());
-        if let Some(position) = ladder.iter().position(|rung| rung == base) {
-            tiers.extend(ladder[position + 1..].iter().cloned());
-        }
-    }
-    tiers
-}
-
 /// Decide whether the environment's bindings let `path` be tested honestly.
 /// Returns the `provider:model` targets a model call may lawfully land on, or
 /// every problem at once with the fix.
@@ -169,7 +154,7 @@ impl Sandbox {
         Self(path)
     }
     fn cmd(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_graffy"));
+        let mut command = support::command(env!("CARGO_BIN_EXE_graffy"));
         command
             .env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
@@ -240,7 +225,11 @@ fn released_answers(events: &[wire::RunEvent]) -> Vec<&wire::BoundaryEventRecord
 /// binds, exactly as a user's shell would run it.
 fn live_smoke(path: LivePath) {
     let spec = GraphSpec::from_toml_str(graffy_graphs::DEFAULT_CONVERSATION_TOML).unwrap();
-    let targets = match preflight(path, &tiers_a_run_can_ask_for(&spec), &bindings_from_env()) {
+    let targets = match preflight(
+        path,
+        &graffy_core::exec::planned_model_tiers(&spec),
+        &bindings_from_env(),
+    ) {
         Ok(targets) => targets,
         Err(why) => panic!("{why}"),
     };
@@ -401,7 +390,7 @@ fn default_conversation_needs_balanced_and_the_rung_it_escalates_to() {
     let spec = GraphSpec::from_toml_str(graffy_graphs::DEFAULT_CONVERSATION_TOML).unwrap();
     // docs/live-smoke.md tells people to bind exactly these two; keep it true.
     assert_eq!(
-        tiers_a_run_can_ask_for(&spec),
+        graffy_core::exec::planned_model_tiers(&spec),
         tiers(&["balanced", "frontier"])
     );
 }
@@ -638,7 +627,6 @@ fn bare_graffy_routes_a_piped_phrase_and_runs_the_selected_graph() {
             ("GRAFFY_MODEL_FRONTIER", "ollama:stub"),
         ],
     )
-    .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())

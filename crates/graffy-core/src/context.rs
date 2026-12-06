@@ -67,11 +67,52 @@ fn entry_bytes(actor: &str, content: &str) -> u64 {
 /// with a newline, but the last line has none, hence the one byte less.
 const FRAMING_BYTES: u64 = (HISTORY_HEADER.len() + REQUEST_HEADER.len() - 1) as u64;
 
+/// Explicit byte limits for continued history. Each tier falls back to the
+/// global setting, then the graph's planning share. All nodes in a turn share
+/// the history selected for its smallest applicable limit.
+#[derive(Debug, Default, Clone)]
+pub struct ContextLimits {
+    pub global: Option<u64>,
+    /// Keyed by the uppercase tier suffix used in the environment.
+    pub by_tier: std::collections::BTreeMap<String, u64>,
+}
+
+impl ContextLimits {
+    pub fn for_graph(&self, spec: &GraphSpec) -> Option<ContextLimit> {
+        let fallback = self
+            .global
+            .map(ContextLimit::explicit)
+            .or_else(|| ContextLimit::from_graph(spec));
+        if self.by_tier.is_empty() {
+            return fallback;
+        }
+        let tiers = crate::exec::planned_model_tiers(spec);
+        if tiers.is_empty() {
+            return fallback;
+        }
+        tiers
+            .into_iter()
+            .filter_map(|tier| {
+                let suffix = tier.to_ascii_uppercase();
+                match self.by_tier.get(&suffix) {
+                    Some(&max_bytes) => Some(ContextLimit {
+                        max_bytes,
+                        source: LimitSource::Tier(suffix),
+                    }),
+                    None => fallback.clone(),
+                }
+            })
+            .min_by_key(|limit| limit.max_bytes)
+    }
+}
+
 /// Where a limit came from. Disclosed with every selection and every stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitSource {
     /// The human set it. It wins over anything derived.
     Explicit,
+    /// The suffix of the tier override that set this limit.
+    Tier(String),
     /// Derived from the graph's own whole-turn token budget.
     GraphBudget { max_tokens: u64, model_calls: u64 },
 }
@@ -123,6 +164,7 @@ impl ContextLimit {
     pub fn describe(&self) -> String {
         match &self.source {
             LimitSource::Explicit => "set by GRAFFY_CONTEXT_MAX_BYTES".to_owned(),
+            LimitSource::Tier(suffix) => format!("set by GRAFFY_CONTEXT_MAX_BYTES_{suffix}"),
             LimitSource::GraphBudget {
                 max_tokens,
                 model_calls,
@@ -200,7 +242,7 @@ pub struct Selection {
 /// The request, pinned history and disclosures cannot fit together.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "context policy: turn not sent. {what} come to {needed_bytes} bytes, over the {} bytes allowed ({}). No model was called for the target graph. Shorten the request, start a new chat, or raise the limit (GRAFFY_CONTEXT_MAX_BYTES, or the graph's token budget).",
+    "context policy: turn not sent. {what} come to {needed_bytes} bytes, over the {} bytes allowed ({}). No model was called for the target graph. Shorten the request, start a new chat, or raise the limit named above.",
     .limit.max_bytes,
     .limit.describe()
 )]
@@ -211,9 +253,14 @@ pub struct ContextOverflow {
 }
 
 /// The line that stands in for omitted turns. The model reads it.
-fn marker(omitted_turns: usize, omitted_bytes: u64, max_bytes: u64) -> String {
+fn marker(omitted_turns: usize, omitted_bytes: u64, limit: &ContextLimit) -> String {
+    let max_bytes = limit.max_bytes;
+    let tier = match &limit.source {
+        LimitSource::Tier(suffix) => format!(" (GRAFFY_CONTEXT_MAX_BYTES_{suffix})"),
+        _ => String::new(),
+    };
     format!(
-        "[context policy] {omitted_turns} earlier turn(s) ({omitted_bytes} bytes) were left out at this point to fit a {max_bytes}-byte input limit. You cannot see them. Do not guess what they said; if the answer depends on them, say so and ask the human to restate."
+        "[context policy] {omitted_turns} earlier turn(s) ({omitted_bytes} bytes) were left out at this point to fit a {max_bytes}-byte input limit{tier}. You cannot see them. Do not guess what they said; if the answer depends on them, say so and ask the human to restate."
     )
 }
 
@@ -228,7 +275,7 @@ struct Gap {
 
 impl Gap {
     fn marker(&self, limit: &ContextLimit) -> String {
-        marker(self.range.len(), self.bytes, limit.max_bytes)
+        marker(self.range.len(), self.bytes, limit)
     }
 
     fn savings(&self, limit: &ContextLimit) -> u64 {
@@ -486,7 +533,7 @@ mod tests {
         let omitted = vec![entry("ai", "é".repeat(200)); 9];
         let notice = entry(
             POLICY_ACTOR,
-            marker(omitted.len(), history_bytes(&omitted), limit.max_bytes),
+            marker(omitted.len(), history_bytes(&omitted), &limit),
         );
         // Keeping the opening turn, or keeping one more recent turn, changes
         // the count printed on the notice from two digits to one.
@@ -527,11 +574,7 @@ mod tests {
         let limit = ContextLimit::explicit(1_024);
         let notice = entry(
             POLICY_ACTOR,
-            marker(
-                1,
-                entry_bytes(omitted.actor, &omitted.content),
-                limit.max_bytes,
-            ),
+            marker(1, entry_bytes(omitted.actor, &omitted.content), &limit),
         );
         let expected = vec![first, notice.clone(), second, small, third, notice, last];
         let prompt = "x".repeat((limit.max_bytes - rendered_bytes("", &expected)) as usize);

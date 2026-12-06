@@ -1,4 +1,6 @@
 //! A real failed run, a passing retry, operator confirmation and a later process.
+mod support;
+
 use graffy_core::{
     error::ModelError,
     exec::{
@@ -13,10 +15,7 @@ use graffy_core::{
     spec::GraphSpec,
 };
 use graffy_proto::mcw::v1::FailureMode;
-use std::{
-    path::PathBuf,
-    process::{Command, Output},
-};
+use std::{path::PathBuf, process::Output};
 
 struct Home(PathBuf);
 impl Home {
@@ -26,12 +25,11 @@ impl Home {
         Self(path)
     }
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_graffy"))
+        support::command(env!("CARGO_BIN_EXE_graffy"))
             .current_dir(&self.0)
             .env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
             .env_remove("GRAFFY_RESEARCH_TOOL")
-            .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
             .args(args)
             .output()
             .unwrap()
@@ -200,12 +198,11 @@ async fn only_a_confirmed_linked_repair_teaches_matching_future_turns() {
 impl Home {
     fn chat(&self, flags: &[&str], input: &str) -> Output {
         use std::{io::Write, process::Stdio};
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_graffy"));
+        let mut cmd = support::command(env!("CARGO_BIN_EXE_graffy"));
         let mut child = cmd
             .current_dir(&self.0)
             .env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
-            .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
             .env_remove("GRAFFY_RESEARCH_TOOL")
             // A learned decision takes precedence before contacting an embedding service.
             .env("GRAFFY_EMBEDDING_URL", "http://127.0.0.1:1/v1/embeddings")
