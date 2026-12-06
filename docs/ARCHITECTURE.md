@@ -1,6 +1,8 @@
 # graffy architecture
 
-Current implementation: alpha.7 (2026-11-16); the sections below were last reviewed in full for alpha.6 and do not yet describe chat or routing — see AGENT.md and ADR-0010/0012. Decisions live in [ADRs](adr/README.md).
+This guide describes the development tree as of 2026-12-05. The previous
+architecture review covered alpha.6. Alpha.7 (2026-11-16) included terminal
+chat and opt-in prompt routing. [Architecture decisions](adr/README.md)
 
 ## Runtime and ownership
 
@@ -8,39 +10,86 @@ Nothing executes outside a graph. The Rust binary hosts CLI, Ratatui, Tokio
 execution, model/tool adapters, and embedded libSQL.
 
 ```text
-CLI / Ratatui → TOML compiler → executor → models / tools / approvals
-                                  ↓
-                           protobuf journal → replay / metrics / boundary projection
-                                  ↓
-                             libSQL indexes
+Chat message (plain CLI or Ratatui)
+  │
+  ├─ Optional router graph → record choice in its own journal
+  │
+  └─ Run the selected graph through the shared turn runner
+       └─ executor → models / tools / approvals → attempt journal
+                                                    ├─ replay / metrics / boundary projection
+                                                    └─ libSQL indexes
 ```
 
 | Crate | Implemented responsibility |
 | --- | --- |
 | graffy-proto | Canonical protobuf schemas compiled by protox; no system protoc |
 | graffy-core | Specs, compiler, execution traits, cancellation, journals, projection, metrics |
-| graffy-providers | rig-backed tier bindings; no pricing tables |
+| graffy-providers | rig-backed model tiers and the HTTP decision-model adapter |
 | graffy-mcp | rmcp stdio discovery/interview, facade generation and tool receipts |
-| graffy-graphs | Four built-ins and fixed-floor graphification |
+| graffy-graphs | Five built-in TOML graphs and fixed-floor graphification |
 | graffy-memory | Graph/MCP registries, session/run indexes, journal mirror |
-| graffy-tui | Live/replay inspection, graphify review, exact-payload approvals |
+| graffy-tui | Chat composer and transcript, live/replay inspection, graphify review, exact-payload approvals |
 | graffy-mcw | Type exports and repair names, no executable repair registry |
 | graffy-agents / graffy-evals | Scaffolds, no active persona/evaluation runner |
-| graffy root | CLI orchestration, retries, continuation, delivery receipts, human ratings |
+| graffy root | Plain and TUI orchestration, graph selection, shared turn runner, session history, delivery receipts, human ratings |
 
-Core traits define the execution doorways; adapters depend on core. The executor
-is serial, not a general parallel branch/join scheduler. Replay inspects records;
-it does not resume or re-execute. Chat will use this path per turn
-([ADR-0010](adr/0010-chat-through-graphs.md)); desktop/web is tabled indefinitely.
+Core defines the `ModelInvoker`, `ToolInvoker`, `ApprovalHandler` and `Decider`
+traits. The frontend supplies their implementations. The executor visits nodes
+serially. A fresh registry lists Default Conversation, Gated Conversation,
+Sequential Thinking, Decision Framework and Prompt Router.
+[Built-in specs](../crates/graffy-graphs/src/lib.rs)
+
+## From chat message to graph run
+
+`graffy chat` reads a line. `graffy chat --tui` receives the same input from
+the Ratatui composer. In both frontends, `ChatGraphs::pick` selects the graph.
+A new chat starts on Default Conversation unless the user pins a graph with
+`--graph` or enables routing. Desktop and web interfaces remain tabled.
+[Chat orchestration](../src/main.rs) · [Chat design](adr/0010-chat-through-graphs.md)
+
+- With `--route`, Graffy runs the built-in router over registered graphs that
+  declare `route_on`. A whole-word phrase match on exactly one graph selects
+  it. Zero or ambiguous matches select Default Conversation.
+- With `--route=decider`, the router asks the configured decision model. A
+  valid choice below the configured confidence threshold selects Default
+  Conversation. A failed request or unusable answer fails the turn.
+- In a routed chat, `/chat <message>` sends that message directly to Default
+  Conversation. An explicit graph pin and routing are mutually exclusive.
+  [Routing decision](adr/0012-prompt-to-graph-routing.md)
+
+The router has its own budget and journal. Its run kind is `RUN_KIND_ROUTING`.
+A `graph_routing` event records the choice and reason. The selected graph's
+manifest links back through `routed_by_run_id`. Session history excludes the
+router prompt, and metrics count routing runs and tokens separately from
+execution attempts. [Journal schema](../src/protos/journal.proto)
+
+Both chat frontends and `graffy run` drive `TurnRunner::attempt` for the
+selected graph. Each human request starts an attempt group. Each automatic
+retry gets a fresh run ID and journal within that group. The default graph
+runs intake → ground → draft → verify → respond, with a guarded edge from
+verify back to draft for revision. [Shared runner](../src/turn.rs) ·
+[Default graph](../graphs/conversation.default.toml)
+
+`graffy replay` inspects an existing journal. `graffy chat --session <ID>`
+restores the visible transcript from recorded boundary events and accepts a
+new message. When a continued request and its history exceed the byte limit,
+the context policy keeps the opening human turn and the newest
+turns that fit, and discloses omissions to the human, the model and the journal.
+If the required context cannot fit, the selected graph does not start.
+[Context policy](adr/0014-context-policy-stopgap.md)
 
 ## Execution and release
 
-Specs are TOML; journals contain length-delimited protobuf frames with run and
-sequence identity. Journal creation is exclusive. Manifests pin the spec hash;
-they do not embed the full TOML. Portable research bundles remain future work.
+The compiler validates TOML specs. Each run creates a new journal of
+length-delimited protobuf frames carrying run and sequence identity. The
+manifest pins the SHA-256 of the exact TOML. Reproducing the graph requires
+the matching spec from a file or the registry. Portable research bundles
+remain future work.
 
-Only successful runs release an answer. The frontend writes and flushes output
-before appending its delivery receipt. Projection merges that receipt with the
+While a provider is working, chat can show transient progress. Only a
+successful execution can release an answer. Plain chat writes and
+flushes the answer before appending its delivery receipt. Ratatui chat draws
+the answer before recording delivery. Projection merges that receipt with the
 released candidate, counts confirmed exchanges, and separates internal retries.
 Legacy unconfirmed output stays unknown. Delivery does not prove attention or
 understanding. See [ADR-0011](adr/0011-release-and-boundary-receipts.md).
@@ -53,8 +102,9 @@ digest/review, not the tool effect. Stored facades are not silently upgraded.
 
 ## Policies and limits
 
-Routing tiers resolve through environment bindings. `escalate` advances eligible
-successors after review failure; `halt` stops. Unsupported policies fail compilation.
+Within the selected graph, model tiers resolve through environment bindings.
+`escalate` advances eligible successors after review failure. `halt` stops.
+Unsupported policies fail compilation.
 Different tiers can still resolve to the same provider/model.
 
 Deadlines interrupt model, tool and approval waits. Retries share remaining tokens,
