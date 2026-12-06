@@ -203,7 +203,8 @@ impl RunMetrics {
                 | Event::BoundaryEvent(_)
                 | Event::Segmentation(_)
                 | Event::GraphRouting(_)
-                | Event::LessonConfirmed(_) => {}
+                | Event::LessonConfirmed(_)
+                | Event::RouteLessonConfirmed(_) => {}
             }
         }
         m.max_node_visits = visits.values().copied().max().unwrap_or(0);

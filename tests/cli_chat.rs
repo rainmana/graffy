@@ -883,7 +883,7 @@ fn decider_routing_follows_the_model_only_above_the_configured_threshold() {
     assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
     // The human is told, before anything is sent, where messages go.
     let endpoint = url.trim_start_matches("http://");
-    assert!(out(&o).contains(&format!("every routed message is SENT to {endpoint}")));
+    assert!(out(&o).contains(&format!("your message is SENT to {endpoint}")));
     assert!(out(&o).contains("chose it with confidence 0.97 (your threshold 0.90)"));
     let runs = h.runs();
     let routing = runs

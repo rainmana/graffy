@@ -62,7 +62,7 @@ impl EmbeddingRouter {
 
     pub fn disclosure(&self) -> String {
         format!(
-            "routing : each routed message and the eligible graphs' names, descriptions, tags and routing criteria are sent to {} for embedding. Minimum cosine similarity: {}. Start a message with /chat to skip routing.",
+            "routing : unless a confirmed routing lesson matches, your message and the eligible graphs' names, descriptions, tags and routing criteria are sent to {} for embedding. Minimum cosine similarity: {}. Start a message with /chat to skip routing.",
             self.provider.endpoint(),
             self.minimum
         )

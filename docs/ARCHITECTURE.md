@@ -63,6 +63,11 @@ A new chat starts on Default Conversation unless the user pins a graph with
   Conversation. An explicit graph pin and routing are mutually exclusive.
   [Routing decision](adr/0012-prompt-to-graph-routing.md)
 
+An operator can teach a different choice from a routing journal with
+`graffy lessons reroute`. Every routed turn first checks for a confirmed exact
+match in the local lesson index. A hit records the lesson receipt and selects
+the eligible graph at its confirmed revision.
+
 The router has its own budget and journal. Its run kind is `RUN_KIND_ROUTING`.
 A `graph_routing` event records the choice and reason. The selected graph's
 manifest links back through `routed_by_run_id`. Session history excludes the

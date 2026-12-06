@@ -207,7 +207,8 @@ critical path.
   `--route=graphify`, a human can save an unmatched message as a graph and run
   it. Generated graphs stay explicit-only. `--route=embeddings` compares the
   prompt with opted-in graph metadata and journals each cosine similarity.
-  Learning from misroutes remains open under issue #17. The TUI chat has been exercised in a
+  Confirmed misroutes are inspected with `lessons reroute` and applied inside the router node
+  for the exact prompt and router/target revisions (ADR-0012). The TUI chat has been exercised in a
   pseudo-terminal and by render tests, not yet by a human on real terminals.
   Desktop/web is tabled indefinitely. The optional graph inspection view is not
   a prerequisite for chat.

@@ -201,6 +201,8 @@ message GraphRoutingDecision {
   // Embedding routing only. Measured cosine similarity keyed by graph ID.
   map<string, double> cosine_similarities = 15;
   optional double min_similarity = 16;
+  // For router "lesson", the operator confirmation used to select this graph.
+  string lesson_ref = 17;
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +282,17 @@ message ConfirmedLesson {
   string advice = 9;
 }
 
+// An operator identified a wrong graph selection for this exact prompt.
+message ConfirmedRouteLesson {
+  string router_spec_sha256 = 1;
+  string prompt_sha256 = 2;
+  string prompt_ref = 3;
+  string decision_ref = 4;
+  string prior_graph_id = 5;
+  string preferred_graph_id = 6;
+  string preferred_spec_sha256 = 7;
+}
+
 // The event stream
 // ---------------------------------------------------------------------------
 
@@ -316,5 +329,6 @@ message RunEvent {
     // ADR-0012 prompt-to-graph routing.
     GraphRoutingDecision graph_routing = 28;
     ConfirmedLesson lesson_confirmed = 29;
+    ConfirmedRouteLesson route_lesson_confirmed = 30;
   }
 }

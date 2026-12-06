@@ -153,7 +153,26 @@ intent IUs; a mis-route is an early Drift signal; the one-line explanation
 keeps the constraint legible (anti-Constraint-Opacity). "No, just chat" is a
 human correction and keeps its boundary role.
 
-## Not in scope here
+## Confirmed routing corrections (C4)
 
-Learning from misroutes (C4) and changing the default routing policy remain
-open under issue #17.
+An operator can confirm a Selection-stage Drift correction with
+`graffy lessons reroute <journal> --to <graph-id>` or `--plain`. Previewing
+a journal, bypassing a turn with `/chat`, and editing an answer with `/correct`
+make no durable routing change. A successful router journal identifies the
+original human goal IU and graph decision. A routed turn can locate that
+journal through its manifest link. The local lesson distiller records both
+source event references, the chosen and preferred graph IDs, the prompt digest
+and the relevant spec revisions in a separate control run.
+
+Every routing mode consults the newest distinct confirmation for the exact
+prompt digest and router revision before invoking its usual strategy. Only the
+conversation floor or a currently opted-in graph at the confirmed revision can
+be selected. If the preferred revision no longer fits, ordinary routing runs.
+The learned decision names the confirmation receipt; its source and later use
+can both be replayed. Confirmation applies across sessions within this Graffy
+home. The prompt text and graph instructions stay out of the lesson index.
+Exact matching limits what one operator judgment can teach.
+
+## Still open
+
+Changing the default routing policy remains open under #17.
