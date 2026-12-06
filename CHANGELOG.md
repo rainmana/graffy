@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Continued chats and runs keep explicit human corrections when history
+  exceeds its byte limit. If a correction cannot fit, Graffy stops before
+  drafting and explains how to proceed (#30).
+
 - Verified decision-model routing with a local Strands Decider server. The
   [opt-in test](docs/decider.md#repeat-the-local-compatibility-check) checks
   the model, probabilities, usage, and linked answer journal (#17).

@@ -11,6 +11,7 @@ mod misroutes;
 mod rating;
 mod turn;
 
+use graffy_core::boundary::HistoryEntry;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -805,7 +806,7 @@ fn context_max_bytes() -> anyhow::Result<Option<u64>> {
 
 /// Visible boundary history of an existing session, for model context.
 /// Unknown sessions and unreadable history fail loudly — never "empty".
-async fn hydrate_history(session: &str) -> anyhow::Result<Vec<(String, String)>> {
+async fn hydrate_history(session: &str) -> anyhow::Result<Vec<HistoryEntry>> {
     let history = session_history(session).await?;
     if history.2 {
         eprintln!("warning: {UNCONFIRMED_HISTORY}");
@@ -818,7 +819,7 @@ const UNCONFIRMED_HISTORY: &str =
 
 /// Visible history, the id of the graph the session's latest run used, and
 /// whether some history was excluded because its delivery is unconfirmed.
-async fn session_history(session: &str) -> anyhow::Result<(Vec<(String, String)>, String, bool)> {
+async fn session_history(session: &str) -> anyhow::Result<(Vec<HistoryEntry>, String, bool)> {
     let runs = load_session_runs(&runs_dir(), session).await?;
     if runs.is_empty() {
         anyhow::bail!("unknown session '{session}'; omit --session to start a new conversation");
@@ -994,8 +995,8 @@ async fn chat(
         }
         // Resuming restores the recorded transcript; it re-executes nothing.
         if !tui {
-            for (actor, content) in history {
-                println!("{actor}> {content}");
+            for entry in history {
+                println!("{}> {}", entry.actor, entry.content);
             }
         }
     }
@@ -1019,7 +1020,12 @@ async fn chat(
         (None, None) => String::new(),
     };
     if tui {
-        let history = resumed.map(|r| r.0).unwrap_or_default();
+        let history = resumed
+            .map(|r| r.0)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (e.actor.to_owned(), e.content))
+            .collect();
         let session = chat_tui(
             graphs,
             max_attempts,

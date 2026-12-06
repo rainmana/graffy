@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use graffy_core::boundary::HistoryEntry;
 use graffy_core::context::{self, ContextLimit};
 use graffy_core::control::{Cancellation, RemainingBudget};
 use graffy_core::exec::{
@@ -50,7 +51,7 @@ pub struct Turn {
 /// has to come through [`TurnHistory::select`], so no frontend can skip the
 /// policy and every attempt of a turn carries the same selection.
 pub struct TurnHistory {
-    entries: Vec<(String, String)>,
+    entries: Vec<HistoryEntry>,
     notice: Option<String>,
 }
 
@@ -73,7 +74,7 @@ impl TurnHistory {
     pub fn select(
         spec: &GraphSpec,
         prompt: &str,
-        hydrated: Vec<(String, String)>,
+        hydrated: Vec<HistoryEntry>,
         max_bytes: Option<u64>,
     ) -> anyhow::Result<Self> {
         let limit = max_bytes
@@ -325,15 +326,23 @@ mod tests {
         (spec, text)
     }
 
+    fn entry(actor: &'static str, content: impl Into<String>) -> HistoryEntry {
+        HistoryEntry {
+            actor,
+            content: content.into(),
+            role: graffy_core::boundary::BoundaryRole::Unknown,
+        }
+    }
+
     /// A session that opened with a constraint and ran 100 more exchanges.
-    fn long_session() -> Vec<(String, String)> {
+    fn long_session() -> Vec<HistoryEntry> {
         let mut history = vec![
-            ("human".to_owned(), CONSTRAINT.to_owned()),
-            ("ai".to_owned(), "Understood: metric only.".to_owned()),
+            entry("human", CONSTRAINT),
+            entry("ai", "Understood: metric only."),
         ];
         for n in 0..100 {
-            history.push(("human".to_owned(), format!("question-{n} about distances")));
-            history.push(("ai".to_owned(), format!("answer-{n}: {}", "km ".repeat(30))));
+            history.push(entry("human", format!("question-{n} about distances")));
+            history.push(entry("ai", format!("answer-{n}: {}", "km ".repeat(30))));
         }
         history
     }
@@ -374,7 +383,10 @@ mod tests {
         let limit = ContextLimit::from_graph(&spec).unwrap();
         assert_eq!(limit.max_bytes, 4_000);
         let hydrated = long_session();
-        let whole: usize = hydrated.iter().map(|(a, c)| a.len() + c.len()).sum();
+        let whole: usize = hydrated
+            .iter()
+            .map(|e| e.actor.len() + e.content.len())
+            .sum();
         assert!(whole as u64 > limit.max_bytes, "the session must not fit");
 
         let prompt = "how far is the moon?";
@@ -457,10 +469,7 @@ mod tests {
     #[test]
     fn a_session_that_fits_and_a_graph_without_a_budget_carry_history_whole() {
         let (mut spec, _) = conversation(200_000);
-        let short = vec![
-            ("human".to_owned(), CONSTRAINT.to_owned()),
-            ("ai".to_owned(), "Understood.".to_owned()),
-        ];
+        let short = vec![entry("human", CONSTRAINT), entry("ai", "Understood.")];
         let fits = TurnHistory::select(&spec, "next", short.clone(), None).unwrap();
         assert_eq!(fits.entries, short);
         assert!(fits.notice().is_none());

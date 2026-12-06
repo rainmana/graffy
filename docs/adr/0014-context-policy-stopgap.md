@@ -35,9 +35,11 @@ the shared turn runner, so `graffy run --session`, `graffy chat` and
    model node assembles it (`context::assemble` builds that text for both), in
    UTF-8 bytes.
 2. **Fits:** the history is carried whole. Nothing changes and nothing is said.
-3. **Does not fit:** a bounded selection is made — the **opening human turn**,
-   then as many of the **most recent** turns as fit, newest first, stopping at
-   the first that does not fit so the recent window has no hidden gap.
+3. **Over the limit.** Keep the opening human turn and every visible human
+   correction verbatim in chronological order, including corrections made with
+   `/correct` or `run --correction`. Mark each gap separately. Keep short
+   spans when their disclosure would take more bytes than the original text,
+   then restore as many recent entries as fit, newest first.
 4. **Disclose, three ways.**
    - To the model: a line labelled `graffy: [context policy] …` stands exactly
      where the turns were left out. It gives the count and size and tells the
@@ -48,9 +50,9 @@ the shared turn runner, so `graffy run --session`, `graffy chat` and
    - To the human: the frontend shows a `context policy:` notice for that turn
      (stderr `warning:` in the plain frontends, a notice line in the chat TUI)
      with the counts, the limit and where the limit came from.
-5. **Cannot fit even the request, the opening turn and the notice:** the turn
-   is not sent. No run starts, no model is called, and the message says what to
-   do: shorten the request, start a new chat, or raise the limit.
+5. **Required history exceeds the limit.** Refuse the target run before drafting
+   and report the required bytes. The user can shorten the request, start a
+   new chat, or raise the limit. Routed chat may already have selected a graph.
 
 A new conversation (no history) is never measured here. An oversized single
 request is the token budget's business and already fails loudly.
@@ -83,11 +85,13 @@ needs far fewer tokens than bytes. Running out is still a loud
 `BudgetExhausted`. It is conservative on purpose: it can trim a session that
 would have fit a real tokenizer's count. The human's override is the way out.
 
-**Which turns are kept.** graffy does not read wording to decide which turns
-hold constraints (the same rule as corrections: an explicit declaration, never
-inferred). The opening human turn is kept because it is where a conversation's
-task and standing constraints are usually stated; the newest turns are kept
-because follow-ups refer to them. Everything else is omitted **and counted**.
+**Correction identity.** Selection uses the role from the visible boundary
+projection. Ordinary messages containing correction-like wording receive the
+usual recency treatment. Hydrated corrections keep the journal role
+`boundary-history` and the attribute `source_boundary_role = correction`.
+The original event remains the single external correction in the session.
+An opening correction is kept once. When there are several corrections,
+the model sees each in its original order.
 
 ## MCW reading
 
@@ -100,12 +104,8 @@ omission notice is an invitation to repair, not a repair.
 
 ## Limits of this stop-gap (honest list)
 
-- **A constraint stated in the middle of a long session can be omitted.** It is
-  disclosed, never silent, but it is gone from that turn's context.
-- **Explicit `/correct` turns are not pinned.** The hydration payload carries
-  actor and text, not the boundary role, so the selection cannot tell a
-  correction from any other human turn. Pinning them is the obvious next
-  increment.
+- A constraint stated in an ordinary middle turn can still be omitted.
+  Each omission is disclosed. Use `/correct` to mark an explicit correction.
 - One limit for the whole turn, not per tier. A graph that escalates to a tier
   bound to a smaller model can still overflow that model.
 - The measure covers the request and the history. A node's system text,

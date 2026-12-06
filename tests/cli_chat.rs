@@ -1219,6 +1219,66 @@ fn a_long_chat_sends_a_bounded_disclosed_history_and_keeps_the_opening_constrain
 }
 
 #[test]
+fn resumed_chat_pins_a_recorded_correction_or_refuses_the_turn() {
+    let h = Sandbox::new();
+    let correction = "Keep the unit label exactly as µm.";
+    let filler = "padding ".repeat(75);
+    let seed = h.chat(
+        &[],
+        &format!("Opening task\n{filler}\n/correct {correction}\n{filler}\n"),
+    );
+    assert!(seed.status.success(), "{}", err(&seed));
+    let session = session_of(&seed);
+    let resume = h.chat_env(
+        &["--session", &session],
+        "continue\n",
+        &[("GRAFFY_CONTEXT_MAX_BYTES", "900")],
+    );
+    assert!(resume.status.success(), "{}", err(&resume));
+    assert!(err(&resume).contains("1 explicit correction"));
+    let runs = h.runs();
+    let (_, events) = runs.last().unwrap();
+    let inputs = draft_inputs(events);
+    let [draft] = inputs.as_slice() else {
+        panic!("expected one draft");
+    };
+    assert!(draft.len() <= 900);
+    assert!(draft.contains(&format!("human: {correction}")));
+    let retained: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Some(Event::IuRecorded(iu))
+                if iu
+                    .attributes
+                    .get("source_boundary_role")
+                    .is_some_and(|r| r == "correction") =>
+            {
+                Some(iu)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].payload_text, correction);
+    assert_eq!(retained[0].attributes["role"], "boundary-history");
+
+    let refused = h.chat_env(
+        &["--session", &session],
+        "continue\n",
+        &[("GRAFFY_CONTEXT_MAX_BYTES", "400")],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        err(&refused).contains("turn not sent") && err(&refused).contains("1 explicit correction")
+    );
+    assert_eq!(
+        h.runs().len(),
+        runs.len(),
+        "no target run should have started"
+    );
+}
+
+#[test]
 fn a_turn_too_large_for_the_limit_stops_loudly_and_a_bad_limit_never_starts_a_chat() {
     let h = Sandbox::new();
     let o = h.chat_env(

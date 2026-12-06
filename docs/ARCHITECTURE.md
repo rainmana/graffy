@@ -86,7 +86,7 @@ verify back to draft for revision. [Shared runner](../src/turn.rs) ·
 `graffy replay` inspects an existing journal. `graffy chat --session <ID>`
 restores the visible transcript from recorded boundary events and accepts a
 new message. When a continued request and its history exceed the byte limit,
-the context policy keeps the opening human turn and the newest
+the context policy keeps the opening human turn, each explicit correction, and the newest
 turns that fit, and discloses omissions to the human, the model and the journal.
 If the required context cannot fit, the selected graph does not start.
 [Context policy](adr/0014-context-policy-stopgap.md)

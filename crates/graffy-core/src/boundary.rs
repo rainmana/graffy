@@ -151,21 +151,34 @@ pub fn order_runs(runs: &mut [Vec<wire::RunEvent>]) {
     runs.sort_by_key(|events| key(events));
 }
 
-/// The visible boundary conversation as (actor label, verbatim content)
-/// pairs, in order — the hydration payload for session continuation.
-pub fn hydration_from(projection: &BoundaryProjection) -> Vec<(String, String)> {
+/// A confirmed prior contribution or a disclosure inserted by the context policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub actor: &'static str,
+    pub content: String,
+    pub role: BoundaryRole,
+}
+
+impl HistoryEntry {
+    pub fn is_correction(&self) -> bool {
+        self.actor == "human" && self.role == BoundaryRole::Correction
+    }
+}
+
+/// Carry the recorded role through selection. Legacy turns with unconfirmed
+/// delivery still cannot enter the model's history.
+pub fn hydration_from(projection: &BoundaryProjection) -> Vec<HistoryEntry> {
     projection
         .turns
         .iter()
         .filter(|t| t.visibility == Visibility::Visible)
-        .map(|t| {
-            (
-                match t.actor {
-                    BoundaryActor::Human => "human".to_owned(),
-                    BoundaryActor::Ai => "ai".to_owned(),
-                },
-                t.content.clone(),
-            )
+        .map(|t| HistoryEntry {
+            actor: match t.actor {
+                BoundaryActor::Human => "human",
+                BoundaryActor::Ai => "ai",
+            },
+            content: t.content.clone(),
+            role: t.role,
         })
         .collect()
 }
@@ -721,8 +734,14 @@ mod tests {
         assert_eq!(p.internal.retry_runs, 0);
         let hydration = hydration_from(&p);
         assert_eq!(hydration.len(), 10, "5 prompts + 5 responses, in order");
-        assert_eq!(hydration[0], ("human".to_owned(), "q0".to_owned()));
-        assert_eq!(hydration[1], ("ai".to_owned(), "a0".to_owned()));
+        assert_eq!(
+            (hydration[0].actor, hydration[0].content.as_str()),
+            ("human", "q0")
+        );
+        assert_eq!(
+            (hydration[1].actor, hydration[1].content.as_str()),
+            ("ai", "a0")
+        );
     }
 
     #[test]

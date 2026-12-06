@@ -485,7 +485,7 @@ fn legacy_success_does_not_prove_output_delivery() {
     assert!(
         !graffy_core::boundary::hydration_from(&projection)
             .iter()
-            .any(|(_, t)| t == "legacy answer")
+            .any(|entry| entry.content == "legacy answer")
     );
     std::fs::remove_file(p).unwrap();
 }
