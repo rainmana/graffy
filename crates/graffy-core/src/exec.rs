@@ -1737,7 +1737,10 @@ impl Executor {
                 matches!(
                     (run_kind, record),
                     (wire::RunKind::Routing, Event::GraphRouting(_))
-                        | (wire::RunKind::LessonDistillation, Event::LessonConfirmed(_))
+                        | (
+                            wire::RunKind::LessonDistillation,
+                            Event::LessonConfirmed(_) | Event::RouteLessonConfirmed(_)
+                        )
                 )
             });
             drop(ctx);

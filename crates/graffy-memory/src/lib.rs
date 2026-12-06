@@ -81,6 +81,18 @@ CREATE TABLE IF NOT EXISTS confirmed_lessons (
   confirmation_ref TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS confirmed_lessons_graph ON confirmed_lessons(graph_id, spec_sha256);
+CREATE TABLE IF NOT EXISTS route_lessons (
+  confirmation_order INTEGER PRIMARY KEY,
+  router_sha TEXT NOT NULL,
+  prompt_sha TEXT NOT NULL,
+  decision_ref TEXT NOT NULL,
+  prior_graph_id TEXT NOT NULL,
+  preferred_graph_id TEXT NOT NULL,
+  preferred_sha TEXT NOT NULL,
+  confirmation_ref TEXT NOT NULL,
+  UNIQUE(decision_ref, preferred_graph_id, preferred_sha)
+);
+CREATE INDEX IF NOT EXISTS route_lessons_lookup ON route_lessons(router_sha, prompt_sha, confirmation_order);
 CREATE TABLE IF NOT EXISTS runs (
   run_id        TEXT PRIMARY KEY,
   graph_id      TEXT NOT NULL,
@@ -486,6 +498,18 @@ impl Store {
             inserted += n as usize;
         }
         Ok(inserted)
+    }
+
+    pub async fn journal_path_for_run(&self, id: &str) -> Result<Option<PathBuf>, MemoryError> {
+        let mut rows = self
+            .conn
+            .query("SELECT journal_path FROM runs WHERE run_id=?1", [id])
+            .await?;
+        Ok(rows
+            .next()
+            .await?
+            .map(|row| row.get::<String>(0).map(PathBuf::from))
+            .transpose()?)
     }
 
     pub async fn recent_runs(&self, limit: u32) -> Result<Vec<RunRecord>, MemoryError> {

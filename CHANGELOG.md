@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Teach a preferred graph for a misrouted message with `graffy lessons reroute
+  <journal> --to <GRAPH_ID>` or `--plain`. Future routed turns for that exact
+  message use the confirmed graph revision and cite the lesson receipt (#17).
+
 - `graffy chat --route=embeddings` matches a message to an opted-in graph
   by meaning. The router records each cosine similarity and uses ordinary
   conversation for ties and scores below the configured cutoff (#17).

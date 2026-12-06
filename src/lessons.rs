@@ -20,6 +20,17 @@ const SPEC: &str = include_str!("../graphs/lesson-distiller.toml");
 
 #[derive(clap::Subcommand)]
 pub enum LessonCommand {
+    /// Inspect a routing decision or teach a preferred graph for this exact message.
+    Reroute {
+        /// A router journal or the journal of the turn it selected.
+        journal: PathBuf,
+        /// Confirm the registered graph to use for this message.
+        #[arg(long, value_name = "GRAPH_ID")]
+        to: Option<String>,
+        /// Confirm that this message should use ordinary conversation.
+        #[arg(long, conflicts_with = "to")]
+        plain: bool,
+    },
     /// Inspect a failure journal and the journal of its immediate retry.
     Distill {
         failure_journal: PathBuf,
@@ -37,7 +48,7 @@ struct Pair<'a> {
     repair_seq: u64,
 }
 
-fn manifest(events: &[wire::RunEvent]) -> Result<&wire::RunManifest> {
+pub(super) fn manifest(events: &[wire::RunEvent]) -> Result<&wire::RunManifest> {
     let Some(Event::RunStarted(m)) = events.first().and_then(|f| f.event.as_ref()) else {
         anyhow::bail!("journal does not begin with a run manifest")
     };
@@ -187,6 +198,18 @@ impl NodeBehavior for Distiller {
 
 pub async fn run(command: Option<LessonCommand>) -> Result<()> {
     let store = super::open_store().await?;
+    if let Some(LessonCommand::Reroute { journal, to, plain }) = command {
+        return super::misroutes::confirm(
+            &store,
+            &journal,
+            if plain {
+                Some(super::misroutes::FLOOR)
+            } else {
+                to.as_deref()
+            },
+        )
+        .await;
+    }
     let Some(LessonCommand::Distill {
         failure_journal,
         retry_journal,
@@ -194,9 +217,20 @@ pub async fn run(command: Option<LessonCommand>) -> Result<()> {
     }) = command
     else {
         let lessons = store.lessons(None).await?;
-        if lessons.is_empty() {
+        let routes = store.route_lessons(None).await?;
+        if lessons.is_empty() && routes.is_empty() {
             println!(
-                "No confirmed lessons. Use 'graffy lessons distill --help' to inspect a repair."
+                "No confirmed lessons. Use 'graffy lessons reroute' to inspect a routing choice or 'graffy lessons distill' to inspect a repair."
+            );
+        }
+        for l in routes {
+            println!(
+                "Routing lesson for prompt {}: {} → {} @ {} (receipt {})",
+                l.prompt_sha,
+                l.prior_graph_id,
+                l.preferred_graph_id,
+                l.preferred_sha,
+                l.confirmation_ref
             );
         }
         for l in lessons {
@@ -246,16 +280,37 @@ pub async fn run(command: Option<LessonCommand>) -> Result<()> {
         mode: FailureMode::try_from(pair.failure.mode)?,
         operation,
     };
+    let (path, frames) = distill(SPEC, Arc::new(distiller)).await?;
+    let (seq, lesson) = frames
+        .iter()
+        .find_map(|frame| match &frame.event {
+            Some(Event::LessonConfirmed(lesson)) => Some((frame.seq, lesson)),
+            _ => None,
+        })
+        .context("distillation produced no lesson")?;
+    let receipt = format!("journal://{}/{}", frames[0].run_id, seq);
+    let inserted = store.record_lesson(lesson, &receipt).await?;
+    if inserted {
+        println!("Confirmed lesson: {}", lesson.advice)
+    } else {
+        println!("This repair was already counted.")
+    }
+    println!("Distillation journal: {}", path.display());
+    Ok(())
+}
+
+pub(super) async fn distill(
+    spec_text: &str,
+    node: Arc<dyn NodeBehavior>,
+) -> Result<(PathBuf, Vec<wire::RunEvent>)> {
     let mut executor = Executor::default();
-    executor
-        .registry
-        .register("lesson.distill", Arc::new(distiller));
+    executor.registry.register("lesson.distill", node);
     let path = super::runs_dir().join(format!("{}.journal", super::ulid_like_stamp()));
-    let spec = GraphSpec::from_toml_str(SPEC)?;
+    let spec = GraphSpec::from_toml_str(spec_text)?;
     let outcome = executor
         .run(
             &spec,
-            SPEC,
+            spec_text,
             RunInput {
                 run_kind: wire::RunKind::LessonDistillation as i32,
                 ..Default::default()
@@ -270,22 +325,7 @@ pub async fn run(command: Option<LessonCommand>) -> Result<()> {
         "distillation failed; inspect {}",
         path.display()
     );
-    super::index_run(&spec, SPEC, &outcome).await?;
+    super::index_run(&spec, spec_text, &outcome).await?;
     let frames = JournalReader::read_all(&path)?;
-    let (seq, lesson) = frames
-        .iter()
-        .find_map(|frame| match &frame.event {
-            Some(Event::LessonConfirmed(lesson)) => Some((frame.seq, lesson)),
-            _ => None,
-        })
-        .context("distillation produced no lesson")?;
-    let receipt = format!("journal://{}/{}", outcome.run_id, seq);
-    let inserted = store.record_lesson(lesson, &receipt).await?;
-    if inserted {
-        println!("Confirmed lesson: {}", lesson.advice)
-    } else {
-        println!("This repair was already counted.")
-    }
-    println!("Distillation journal: {}", path.display());
-    Ok(())
+    Ok((path, frames))
 }

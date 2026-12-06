@@ -7,6 +7,7 @@ mod chat_graphify;
 mod embedding_router;
 mod input;
 mod lessons;
+mod misroutes;
 mod rating;
 mod turn;
 
@@ -47,7 +48,7 @@ enum Command {
     Tui,
     /// Create the graffy home (default ~/.graffy) and seed the store.
     Init,
-    /// Show prompting advice from confirmed repairs, or distill a journal pair.
+    /// Inspect and confirm lessons from repairs and routing mistakes.
     Lessons {
         #[command(subcommand)]
         command: Option<lessons::LessonCommand>,
@@ -2434,6 +2435,21 @@ fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
         println!("\nevent frames:");
         for frame in &events {
             println!("  #{:<4} {}", frame.seq, event_kind(frame));
+            if let Some(wire::run_event::Event::RouteLessonConfirmed(l)) = &frame.event {
+                println!(
+                    "        {} → {} @ {}\n        prompt {} · decision {}",
+                    l.prior_graph_id,
+                    l.preferred_graph_id,
+                    l.preferred_spec_sha256,
+                    l.prompt_ref,
+                    l.decision_ref
+                );
+            }
+            if let Some(wire::run_event::Event::GraphRouting(d)) = &frame.event
+                && !d.lesson_ref.is_empty()
+            {
+                println!("        {}", d.reason);
+            }
             if let Some(wire::run_event::Event::LessonConfirmed(lesson)) = &frame.event {
                 println!(
                     "        {}
@@ -2589,6 +2605,7 @@ struct ChatGraphs {
 }
 
 struct PromptRouter {
+    lessons: Arc<misroutes::RoutingLessons>,
     mode: RoutingMode,
     spec: GraphSpec,
     spec_text: String,
@@ -2633,7 +2650,15 @@ impl ChatGraphs {
         graffy_core::graph::CompiledGraph::compile(&spec)?;
         let mut candidates = Vec::new();
         let mut specs = std::collections::HashMap::new();
-        for record in open_store().await?.list_graphs().await? {
+        let store = open_store().await?;
+        let mut targets = std::collections::HashMap::from([(
+            floor.spec.graph.id.clone(),
+            (
+                graffy_core::exec::sha256_hex(floor.spec_text.as_bytes()),
+                floor.spec.graph.name.clone(),
+            ),
+        )]);
+        for record in store.list_graphs().await? {
             // The registry only holds lawful graphs; parse to read the opt-in.
             let candidate = GraphSpec::from_toml_str(&record.spec_toml)?;
             if candidate.graph.route_on.is_empty() {
@@ -2649,6 +2674,10 @@ impl ChatGraphs {
                     .clone()
                     .unwrap_or_else(|| candidate.graph.description.clone()),
             });
+            targets.insert(
+                record.id,
+                (record.spec_sha256, candidate.graph.name.clone()),
+            );
             specs.insert(candidate.graph.id.clone(), (candidate, record.spec_toml));
         }
         let mode = match mode {
@@ -2666,6 +2695,11 @@ impl ChatGraphs {
         Ok(Self {
             floor,
             router: Some(PromptRouter {
+                lessons: Arc::new(misroutes::RoutingLessons {
+                    store,
+                    targets,
+                    router_sha: graffy_core::exec::sha256_hex(spec_text.as_bytes()),
+                }),
                 mode,
                 spec,
                 spec_text,
@@ -2719,7 +2753,7 @@ impl ChatGraphs {
                     // The prompt leaves this process: say where, up front.
                     RoutingMode::Decider(routing) => format!(
                         "routing : on — a decision model at {} may choose {names}; picks below confidence {:.2} are not followed.\n\
-                         routing : every routed message is SENT to {}. Start a message with /chat to keep it out of routing.",
+                         routing : unless a confirmed routing lesson matches, your message is SENT to {}. Start a message with /chat to keep it out of routing.",
                         routing.decider.endpoint(),
                         routing.min_confidence,
                         routing.decider.endpoint()
@@ -2764,20 +2798,22 @@ impl ChatGraphs {
             },
         };
         let approved = Arc::new(std::sync::OnceLock::new());
-        if let RoutingMode::Embeddings(node) = &router.mode {
-            registry.register("router", node.clone());
-        } else if matches!(router.mode, RoutingMode::Graphify(_)) {
-            registry.register(
-                "router",
-                Arc::new(chat_graphify::GraphifyRouter {
-                    phrases: catalog(),
-                    approvals: approvals.clone(),
-                    approved: approved.clone(),
-                }),
-            );
-        } else {
-            registry.register("router", Arc::new(catalog()));
-        }
+        let normal: Arc<dyn graffy_core::exec::NodeBehavior> = match &router.mode {
+            RoutingMode::Embeddings(node) => node.clone(),
+            RoutingMode::Graphify(_) => Arc::new(chat_graphify::GraphifyRouter {
+                phrases: catalog(),
+                approvals: approvals.clone(),
+                approved: approved.clone(),
+            }),
+            _ => Arc::new(catalog()),
+        };
+        registry.register(
+            "router",
+            Arc::new(misroutes::LessonAwareRouter {
+                lessons: router.lessons.clone(),
+                normal,
+            }),
+        );
         let executor = graffy_core::exec::Executor {
             registry,
             cancellation: cancellation.clone(),
@@ -2830,7 +2866,7 @@ impl ChatGraphs {
                 routed_by: None,
                 note: None,
             }
-        } else if decision.fallback {
+        } else if decision.fallback || decision.chosen_graph_id == self.floor.spec.graph.id {
             self.floor.clone()
         } else {
             let (spec, spec_text) = router

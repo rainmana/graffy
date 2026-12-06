@@ -1,0 +1,13 @@
+[graph]
+id = "graffy.mcw.route-lesson-distiller"
+name = "Confirmed routing lesson"
+version = "0.1.0"
+description = "Record the operator's preferred graph for one previously routed prompt."
+
+[policy.budget]
+max_seconds = 30
+
+[[node]]
+id = "distill"
+kind = "lesson.distill"
+description = "Link the confirmed correction to the original prompt and routing decision."

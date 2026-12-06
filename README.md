@@ -163,7 +163,7 @@ Graphs without `route_on` — including everything graffy generates — are neve
 
 **`--route=graphify` (save a prompt).** Phrase matching works as above. If nothing matches, Graffy asks whether to save the full message as graph instructions and run it now. Accept to get a local graph you can reuse with `graffy chat --graph <ID>`. The graph uses the same draft and review steps as a prompt imported with `graffy graphify --prompt`. Sending the same message and accepting again reuses the same graph. Declining, ambiguous matches, and unmatched piped input all use plain conversation. Start a message with `/chat` to skip the router for that turn.
 
-**`--route=embeddings` (match by meaning).** Each routed message and the eligible graphs’ names, descriptions, tags, trigger phrases, and routing criteria go to your configured embeddings endpoint in one request. Graffy runs the single closest graph if its cosine similarity meets your cutoff. A tie or a score below the cutoff runs plain conversation. An unavailable endpoint or invalid response fails that turn. Use `/chat <message>` to skip the routing request.
+**`--route=embeddings` (match by meaning).** When no confirmed routing lesson applies, the routed message and the eligible graphs’ names, descriptions, tags, trigger phrases, and routing criteria go to your configured embeddings endpoint in one request. Graffy runs the single closest graph if its cosine similarity meets your cutoff. A tie or a score below the cutoff runs plain conversation. An unavailable endpoint or invalid response fails that turn. Use `/chat <message>` to skip the routing request.
 
 | Setting | Value |
 | --- | --- |
@@ -172,7 +172,7 @@ Graphs without `route_on` — including everything graffy generates — are neve
 | `GRAFFY_ROUTER_MIN_SIMILARITY` | Minimum cosine similarity from −1 to 1. Choose a cutoff using examples from your catalog. |
 | `GRAFFY_EMBEDDING_API_KEY` | Optional bearer token for that endpoint. |
 
-The startup message identifies the endpoint before routing. The journal records the actual model, its reported input tokens, and the score for each candidate. `--offline` uses deterministic replies for drafting and review. Selecting embedding routing still sends the routing request.
+The startup message identifies the endpoint before routing. The journal records the actual model, its reported input tokens, and the score for each candidate. `--offline` uses deterministic replies for drafting and review. Embedding routing can still contact its configured endpoint.
 
 **`--route=decider` (decision model).** A small decision model is asked which opted-in graph fits, using each graph's `route_when` sentence (or its description). The adapter speaks the `POST /v1/systemone` shape used by TypeSafe's hosted Jev and by a self-hosted [Strands Decider](https://github.com/strands-labs/strands-decider) server. Nothing is defaulted:
 
@@ -184,14 +184,14 @@ The startup message identifies the endpoint before routing. The journal records 
 | `GRAFFY_DECIDER_API_KEY` | Optional. Sent as a Bearer token |
 | `GRAFFY_DECIDER_TIMEOUT_SECS` | Optional. Positive whole seconds for the entire HTTP request. When unset, the routing graph alone sets the deadline (30 seconds in the shipped graph). |
 
-- **Your messages are sent to that endpoint.** The chat says which one before anything is sent. `/chat <text>` keeps a message out of routing.
+- **Messages that need the decision model are sent to that endpoint.** The chat says which one before anything is sent. `/chat <text>` keeps a message out of routing.
 - The confidence is the model's own report, journaled as such with the answering model, the endpoint, and your threshold. It is not a graffy measurement, and a routing choice is not evidence the graph was right.
 - An unreachable decider, or an unusable answer, fails the turn. It never falls back to phrases.
 - Plain `http://` is accepted only for `localhost`, `127.0.0.1`, and `[::1]`.
 
 Hosted Jev has been exercised end to end. A local Strands Decider server has not yet been run against the adapter; only its published schema was checked. [docs/decider.md](docs/decider.md) is the step-by-step setup for both, and `graffy doctor` reports whether the settings are usable without contacting the endpoint.
 
-Either way, the router is its own journaled run of `graffy.builtin.router`. It is never a conversation turn: it is excluded from session history and exchange counts, and `graffy metrics` reports it separately.
+In all modes, a confirmed routing correction for the exact prompt takes precedence. The router is its own journaled run of `graffy.builtin.router`. It is never a conversation turn: it is excluded from session history and exchange counts, and `graffy metrics` reports it separately.
 
 ## Live model configuration
 
@@ -289,6 +289,7 @@ Global option: `-v` enables debug logs and `-vv` enables trace logs. Without it,
 | `graffy run <SPEC> --prompt <TEXT>` | Runs a TOML path or registered graph ID | `--offline`, `--tui`, `--journal <PATH>`, `--retry <N|auto>`, `--session <ID>`, `--correction` |
 | `graffy chat` | Conversation where every message runs as a graph turn | `--tui`, `--route[=phrases|decider|graphify|embeddings]`, `--graph <ID|PATH>`, `--session <ID>`, `--retry <N|auto>`, `--offline` |
 | `graffy replay <JOURNAL>` | Folds a journal into a run summary | `--events`, `--tui` |
+| `graffy lessons reroute <JOURNAL>` | Preview or correct the graph selected for a message | `--to <GRAPH_ID>`, `--plain` |
 | `graffy runs` | Lists indexed runs | `--limit <N>`; default `10` |
 | `graffy metrics` | Folds journals into per-run and aggregate MCW/runtime metrics | `--dir <PATH>`, `--json` |
 | `graffy rate <SESSION>` | Human HRDM calibration over the boundary transcript | `--rater`, `--blinded`, `--segmentation <JSON>`, `--dir` |
@@ -336,6 +337,25 @@ exchange/window/episode boundaries while preserving the full original proposal.
 Open repair episodes are right-censored and receive no numeric total repair cost.
 See [the v2 draft adaptation](docs/mcw/alpha6-adaptation.md) for the JSON format,
 citation rules and prospective reliability protocol.
+
+### Correct a routing mistake
+
+If Graffy chooses the wrong graph, use the journal printed by chat or listed by
+`graffy runs`. Preview the original prompt and choice, then confirm the graph
+that should handle the same message next time.
+
+```console
+$ graffy lessons reroute turn.journal
+$ graffy lessons reroute turn.journal --to graffy.builtin.reasoning.decision-framework
+```
+
+Use `--plain` to teach ordinary conversation. Both the router journal and the
+journal of the turn it selected are accepted. A matching lesson applies across
+routed chats and sessions, including the TUI. Graffy checks the exact prompt
+and the revisions of the router and preferred graph before using it. Other
+messages route normally. Pinned graphs and the one-turn `/chat` bypass take
+precedence. To change a preference, confirm a different choice using a later
+routed turn. `graffy lessons` lists confirmations and their journal receipts.
 
 ### Lessons from confirmed repairs
 
@@ -557,7 +577,7 @@ The project is intentionally pre-alpha. The main implementation boundaries are:
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.
 - The context policy for long conversations is a stop-gap: it measures bytes, not tokens; it keeps the opening human turn and the most recent turns, so a constraint stated mid-conversation (including a `/correct`) can be left out, with a disclosure, once the session outgrows the limit; one limit applies to every tier; and nothing is compacted or summarized.
-- Prompt routing is opt-in per chat (`--route`) and only for `graffy chat`; `graffy run` always runs the graph you name. Building a graph on the fly when none fits, and embedding-based matching, are not implemented.
+- Prompt routing is opt-in per chat (`--route`) and only for `graffy chat`; `graffy run` always runs the graph you name. See the routing modes and confirmed routing lessons above.
 - The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. It has been used on macOS; Windows Terminal and WSL are unchecked.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.
 - Existing `--journal` paths are rejected. Legacy responses without delivery receipts remain inspectable but are excluded from confirmed conversation history.

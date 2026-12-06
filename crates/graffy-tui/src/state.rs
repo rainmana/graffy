@@ -370,6 +370,13 @@ impl AppState {
                 self.feed(seq, "MCW state snapshot captured".to_owned());
             }
             Some(Event::BoundaryEvent(_)) | Some(Event::Segmentation(_)) => {}
+            Some(Event::RouteLessonConfirmed(l)) => self.feed(
+                seq,
+                format!(
+                    "confirmed misroute: {} → {} ({})",
+                    l.prior_graph_id, l.preferred_graph_id, l.decision_ref
+                ),
+            ),
             Some(Event::LessonConfirmed(l)) => {
                 self.feed(seq, format!("confirmed lesson: {}", l.advice))
             }
