@@ -1,6 +1,6 @@
 # ADR-0014: Context policy for continued sessions (stop-gap)
 
-- Status: **Implemented as a stop-gap (2026-11-19); to be superseded by a compaction graph**
+- Status: **Historical stop-gap (2026-11-19). ADR-0017 supersedes the omission policy and retains the tier limits**
 - Date: 2026-11-19
 - Decider: W. Alec Akin (@rainmana) set the rule in issue #30. The specific
   choices under "Choices made while implementing" were made by the implementing
@@ -125,6 +125,5 @@ omission notice is an invitation to repair, not a repair.
 
 ## Superseded by
 
-An IU-aware compaction graph that preserves IUs and their falsification
-conditions (ROADMAP, Phase 3). When it lands, this selection becomes its
-fallback or goes away; the disclosure rule stays.
+[ADR-0017](0017-conversation-compaction.md) replaces omission-based selection
+in continued sessions with a journaled, verified compaction graph.

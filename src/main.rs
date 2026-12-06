@@ -4,6 +4,7 @@
 //! inspectable, durable, shareable agent graph. See docs/ARCHITECTURE.md.
 
 mod chat_graphify;
+mod compaction;
 mod embedding_router;
 mod input;
 mod lessons;
@@ -684,7 +685,15 @@ async fn run_graph(
     // The context policy runs before any provider or MCP transport starts.
     let history = match &session {
         Some(id) => {
-            turn::TurnHistory::select(&spec, &prompt, hydrate_history(id).await?, &context_limits)?
+            turn::TurnHistory::select(
+                &spec,
+                &prompt,
+                hydrate_history(id).await?,
+                &context_limits,
+                Some(id),
+                &runs_dir(),
+            )
+            .await?
         }
         None => turn::TurnHistory::none(),
     };
@@ -857,7 +866,7 @@ async fn session_history(session: &str) -> anyhow::Result<(Vec<HistoryEntry>, St
         })
         .unwrap_or_default();
     Ok((
-        graffy_core::boundary::hydration_from(&projection),
+        graffy_core::boundary::hydration_with_sources(&projection, &runs),
         last_graph,
         unconfirmed,
     ))
@@ -1162,7 +1171,15 @@ async fn chat(
             println!("routing : {note}");
         }
         let (spec, spec_text) = (&chosen.spec, &chosen.spec_text);
-        let history = match turn::TurnHistory::select(spec, prompt, prior_boundary, &context_limits)
+        let history = match turn::TurnHistory::select(
+            spec,
+            prompt,
+            prior_boundary,
+            &context_limits,
+            session.as_deref(),
+            &runs_dir(),
+        )
+        .await
         {
             Ok(history) => history,
             Err(err) => {
@@ -1331,6 +1348,7 @@ async fn load_session_runs(
             // A routing run is about a prompt; it is never a conversation turn.
             || m.run_kind == wire::RunKind::Routing as i32
             || m.run_kind == wire::RunKind::LessonDistillation as i32
+            || m.run_kind == wire::RunKind::Compaction as i32
         {
             continue;
         }
@@ -3050,7 +3068,11 @@ async fn chat_tui(
                     &turn.prompt,
                     prior_boundary,
                     &context_limits,
-                ) {
+                    session.as_deref(),
+                    &runs_dir(),
+                )
+                .await
+                {
                     Ok(history) => history,
                     Err(err) => {
                         reply.notices.push(format!("turn not started: {err}"));

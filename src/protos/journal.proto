@@ -65,6 +65,8 @@ enum RunKind {
   RUN_KIND_ROUTING = 5;
   // An operator-confirmed lesson about two prior attempts.
   RUN_KIND_LESSON_DISTILLATION = 6;
+  // A context-pressure observation within a session, never an exchange.
+  RUN_KIND_COMPACTION = 7;
 }
 
 // First frame of every journal: what ran, from which spec, under which policy.
@@ -296,6 +298,27 @@ message ConfirmedRouteLesson {
 // The event stream
 // ---------------------------------------------------------------------------
 
+// Each position corresponds to one proven-visible boundary contribution.
+message CompactionUnit {
+  repeated string source_refs = 1;
+  repeated string source_iu_ids = 2; // Gate receipts need not reference an IU.
+  string actor = 3;
+  bool correction = 4;
+  string original_sha256 = 5;
+  string rendered_text = 6;
+}
+
+// Evidence and exact representation produced by one compaction graph run.
+message ConversationCompaction {
+  repeated CompactionUnit units = 1;
+  string legend = 2;
+  uint64 original_bytes = 3;
+  uint64 rendered_bytes = 4;
+  uint64 limit_bytes = 5;
+  string limit_source = 6;
+  bool preserved = 7; // Every rendered contribution reconstructed byte-for-byte.
+}
+
 // One frame in the append-only journal. `seq` is strictly increasing per run;
 // replay = fold(events). MCW payloads are embedded whole so a journal file is
 // a self-contained, portable coordination record.
@@ -330,5 +353,6 @@ message RunEvent {
     GraphRoutingDecision graph_routing = 28;
     ConfirmedLesson lesson_confirmed = 29;
     ConfirmedRouteLesson route_lesson_confirmed = 30;
+    ConversationCompaction conversation_compaction = 31;
   }
 }

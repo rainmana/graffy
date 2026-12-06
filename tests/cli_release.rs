@@ -368,25 +368,24 @@ fn run_session_applies_the_context_policy_and_a_bad_limit_runs_nothing() {
     let refused = run("60", &["--prompt", "and then?", "--session", &ses]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("context policy: turn not sent"));
-    assert_eq!(h.journals().len(), 1, "a refused turn runs nothing");
+    assert_eq!(
+        h.journals().len(),
+        2,
+        "the refusal adds only its control journal"
+    );
 
-    // Room for the opening turn but not for a long later exchange: that
-    // exchange is left out, and the human and the model are both told.
-    let filler = "filler ".repeat(100);
+    // This repeated source line can be represented once with all of its
+    // exceptions intact. Also exercise marker-like text, CRLF and Unicode.
+    let condition = "If either β sample is below 0.6, reject the estimate = invalid.";
+    let filler = format!("~0:1\n{}END", format!("{condition}\r\n").repeat(30));
     let long = run("100000", &["--prompt", &filler, "--session", &ses]);
     assert!(long.status.success(), "{}", stderr(&long));
-    let trimmed = run("700", &["--prompt", "and then?", "--session", &ses]);
-    assert!(trimmed.status.success(), "{}", stderr(&trimmed));
-    assert!(
-        stderr(&trimmed).contains(
-            "warning: context policy: the model was sent 1 of 4 earlier turns (only the opening human turn); 3 turn(s)"
-        ),
-        "{}",
-        stderr(&trimmed)
-    );
-    assert!(text(&trimmed).contains("human: RULE-OPAL: metric units only"));
-    assert!(text(&trimmed).contains("graffy: [context policy] 3 earlier turn(s)"));
-    assert!(!text(&trimmed).contains("filler filler"));
+    let compact = run("1500", &["--prompt", "and then?", "--session", &ses]);
+    assert!(compact.status.success(), "{}", stderr(&compact));
+    assert!(stderr(&compact).contains("context policy: compacted 4 visible turns"));
+    assert!(text(&compact).contains("human: RULE-OPAL: metric units only"));
+    assert!(text(&compact).contains("~0:1") && text(&compact).contains(condition));
+    assert!(text(&compact).contains("~1:1"));
 }
 #[test]
 fn retry_overflow_and_correction_without_session_are_rejected() {

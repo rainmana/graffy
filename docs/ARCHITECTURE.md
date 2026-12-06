@@ -86,12 +86,11 @@ verify back to draft for revision. [Shared runner](../src/turn.rs) ·
 `graffy replay` inspects an existing journal. `graffy chat --session <ID>`
 restores the visible transcript from recorded boundary events and accepts a
 new message. The smallest applicable context limit across the selected graph’s
-model tiers and possible revision tiers governs its shared history. When a
-continued request and its history exceed that limit,
-the context policy keeps the opening human turn, each explicit correction, and the newest
-turns that fit, and discloses omissions to the human, the model and the journal.
-If the required context cannot fit, the selected graph does not start.
-[Context policy](adr/0014-context-policy-stopgap.md)
+model tiers and possible revision tiers governs its shared history. Under pressure a separate compiled control graph encodes repeated IU lines
+and verifies reconstruction of every visible contribution against its source.
+Its journal records the source receipts and byte counts. A failed preservation
+or budget check raises `Overcompression` and stops target dispatch.
+[Conversation compaction](adr/0017-conversation-compaction.md)
 
 ## Execution and release
 
@@ -157,5 +156,5 @@ Distillations have their own run kind and are excluded from execution metrics.
 [Confirmed repair lessons](adr/0016-confirmed-repair-lessons.md)
 
 Model raters, executable repair graphs, fine-grained IU/claim
-grounding, FTS/vectors/temporal recall, compaction, pricing and research bundles
+grounding, FTS/vectors/temporal recall, pricing and research bundles
 remain future work.

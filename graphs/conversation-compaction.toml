@@ -1,0 +1,10 @@
+[graph]
+id = "graffy.mcw.conversation-compaction"
+name = "Compact visible conversation IUs"
+version = "0.1.0"
+description = "Encode repeated text in visible contributions and verify each original before a continued turn."
+
+[[node]]
+id = "compact"
+kind = "context.compact"
+description = "Record the source receipts and check exact reconstruction under the target graph's limit."
