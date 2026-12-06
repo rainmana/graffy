@@ -58,7 +58,7 @@ Most agent harnesses treat the prompt as the program and leave orchestration hid
 - **Tools are graph nodes.** MCP tools are discovered over stdio and wrapped in generated facade graphs. Destructive or unannotated tools receive a human approval gate by default.
 - **Human decisions are journaled.** Approvals show exact payloads and preserve decision input. Reject and resubmit a correction to change a payload. EOF and abandoned approvals release nothing and do not invent a human decision.
 - **Chat is graph execution.** `graffy chat` is a conversation in the plain terminal or a Ratatui view. Every message is one external turn through a compiled graph; one session carries the history; an answer appears only after the graph's release decision, with a delivery receipt.
-- **Routing is explicit and journaled.** With `--route`, each message can run on a graph that opted in. The router is itself a graph run that records why it chose, and you can override it per message.
+- **Routing is journaled.** Starting `graffy` enables phrase routing. Each message can run on a graph that opted in. The router is itself a graph run that records why it chose, and you can override it per message.
 - **MCW concepts are typed.** Information Units, evidence artifacts, the six coordination failure modes, five repair operations, and H/R/D/M samples are represented in the protobuf schema. The current runtime records IUs and evidence, detects judge-labelled failures and visit-cap exhaustion, and journals internal retry repair attempts, separately from human repair episodes.
 
 ## Quick start
@@ -108,16 +108,29 @@ $ graffy replay ~/.graffy/runs/<run-id>.journal --events
 $ graffy replay ~/.graffy/runs/<run-id>.journal --tui
 ```
 
-Running `graffy` with no command opens the journal-browser TUI. `graffy tui` does the same explicitly.
+Use `graffy tui` to browse saved run journals.
 
 ## Chat
 
+With your model tiers configured, run `graffy` to open full-screen chat with
+phrase routing. If input or output is redirected, Graffy uses line-by-line
+chat with the same routing. Start a message with `/chat` to skip the router
+for that turn.
+
 ```console
+$ graffy
+$ printf '%s\n' 'help me decide between two apartments' | graffy
+```
+
+To try chat without configuring a model:
+
+```console
+$ graffy chat --offline --route    # line-by-line chat with phrase routing
 $ graffy chat --offline            # plain terminal, line by line
 $ graffy chat --offline --tui      # full-screen conversation view
 ```
 
-Drop `--offline` once [model tiers are bound](#live-model-configuration). Each message runs the built-in conversation graph (`--graph <ID|PATH>` pins another), as its own journaled run inside one session.
+Drop `--offline` once [model tiers are bound](#live-model-configuration). With `graffy chat`, each message runs the built-in conversation graph as its own journaled run in the session. Add `--route` to enable routing or `--graph <ID|PATH>` to pin a graph.
 
 - **Follow-ups carry history.** Later messages receive the earlier visible exchanges. `graffy chat --session <ID>` resumes a conversation: it reprints the recorded transcript and re-executes nothing. Resuming without `--graph` stays on the session's own graph.
 - **Answers appear only after release.** A turn that fails says that no answer was released, and the chat carries on. Plain chat then exits nonzero when it ends.
@@ -283,7 +296,8 @@ Global option: `-v` enables debug logs and `-vv` enables trace logs. Without it,
 
 | Command | What it does | Important options |
 | --- | --- | --- |
-| `graffy` / `graffy tui` | Opens the journal-browser TUI | — |
+| `graffy` | Opens chat with phrase routing, using the full-screen composer in a terminal | — |
+| `graffy tui` | Opens the journal browser | — |
 | `graffy init` | Creates the graffy home, run directory, database, and built-in graph records | — |
 | `graffy doctor` | Shows version, data paths, store counts, tier bindings, and credential presence | — |
 | `graffy run <SPEC> --prompt <TEXT>` | Runs a TOML path or registered graph ID | `--offline`, `--tui`, `--journal <PATH>`, `--retry <N|auto>`, `--session <ID>`, `--correction` |
@@ -577,7 +591,7 @@ The project is intentionally pre-alpha. The main implementation boundaries are:
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.
 - The context policy for long conversations is a stop-gap: it measures bytes, not tokens; it keeps the opening human turn and the most recent turns, so a constraint stated mid-conversation (including a `/correct`) can be left out, with a disclosure, once the session outgrows the limit; one limit applies to every tier; and nothing is compacted or summarized.
-- Prompt routing is opt-in per chat (`--route`) and only for `graffy chat`; `graffy run` always runs the graph you name. See the routing modes and confirmed routing lessons above.
+- Bare `graffy` starts phrase-routed chat. An explicit `graffy chat` enables routing with `--route`. `graffy run` runs the graph you name.
 - The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. It has been used on macOS; Windows Terminal and WSL are unchecked.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.
 - Existing `--journal` paths are rejected. Legacy responses without delivery receipts remain inspectable but are excluded from confirmed conversation history.

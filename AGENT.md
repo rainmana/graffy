@@ -195,6 +195,8 @@ critical path.
   approvals need Ctrl chords (typing must never decide a gate) — keep both.
   Plain chat and the plain approval prompt read stdin through one shared reader
   (`src/input.rs`); a second reader on that path swallows typed lines (issue #35).
+  With no subcommand, `graffy` opens phrase-routed chat (TUI on a terminal,
+  plain with redirected I/O). `graffy tui` opens the journal browser.
   Routing (ADR-0012): `chat --route` runs `graffy.builtin.router` as its own
   run (kind ROUTING — never a turn; keep it out of every history, exchange and
   execution-metric path, like rating runs). Graphs opt in with `route_on`;

@@ -11,6 +11,7 @@ mod misroutes;
 mod rating;
 mod turn;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,7 +32,8 @@ use graffy_providers::RigInvoker;
 #[command(
     name = "graffy",
     version,
-    about = "Graph-native agentic harness — no prompt or skill ever executes outside a graph."
+    about = "Graph-native agentic harness — no prompt or skill ever executes outside a graph.",
+    after_help = "Run graffy without a subcommand to chat with phrase routing. Use graffy tui to browse run journals."
 )]
 struct Cli {
     /// Increase log verbosity (-v, -vv).
@@ -250,13 +252,21 @@ enum GraphCommand {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let command = cli.command.unwrap_or_else(|| Command::Chat {
+        graph: None,
+        offline: false,
+        retry: None,
+        session: None,
+        tui: chat_has_terminal(),
+        route: Some("phrases".into()),
+    });
 
     let tui_active = matches!(
-        &cli.command,
-        None | Some(Command::Tui)
-            | Some(Command::Run { tui: true, .. })
-            | Some(Command::Chat { tui: true, .. })
-            | Some(Command::Replay { tui: true, .. })
+        &command,
+        Command::Tui
+            | Command::Run { tui: true, .. }
+            | Command::Chat { tui: true, .. }
+            | Command::Replay { tui: true, .. }
     );
     let default_filter = match cli.verbose {
         // Log lines written over a live TUI corrupt it; the journal is the record.
@@ -276,7 +286,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    match cli.command.unwrap_or(Command::Tui) {
+    match command {
         Command::Tui => graffy_tui::run_home(&runs_dir()),
         Command::Init => cmd_init().await,
         Command::Metrics { dir, json } => cmd_metrics(dir, json),
@@ -606,7 +616,9 @@ fn build_invoker(offline: bool) -> (Arc<dyn ModelInvoker>, ModelProgress) {
         }
         Err(err) => {
             eprintln!("cannot start a live run: {err}");
-            eprintln!("hint: `graffy run --offline …` exercises the engine without a model.");
+            eprintln!(
+                "hint: try `graffy chat --offline --route` to chat without a model, or add --offline to a run."
+            );
             std::process::exit(2);
         }
     }
@@ -926,6 +938,10 @@ async fn drive_turn(
     }
 }
 
+fn chat_has_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 /// `graffy chat`: a line-at-a-time conversation where every line is one turn
 /// through the shared runner. Works piped (EOF ends the chat; it never
 /// approves or sends anything).
@@ -939,8 +955,8 @@ async fn chat(
 ) -> anyhow::Result<()> {
     use anyhow::Context;
     let (route, route_mode) = (route.is_some(), route);
-    use std::io::{IsTerminal, Write};
-    if tui && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+    use std::io::Write;
+    if tui && !chat_has_terminal() {
         anyhow::bail!("chat --tui needs a terminal; plain `graffy chat` works with piped input");
     }
     let resumed = match &session {

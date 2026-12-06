@@ -12,8 +12,8 @@ two external models he proposed.
 `route_on` in the graph spec, `graffy_core::route`, the built-in
 `graffy.builtin.router` graph, run kind `ROUTING`, the `graph_routing` event,
 `routed_by_run_id` on the target run's manifest, and the `/chat` override.
-Routing is opt-in per chat for now rather than the default, so existing
-behaviour does not change until it has been used for real.
+The initial rollout used an explicit `--route` flag. The no-subcommand entry
+point now enables phrase routing by default (see below).
 **Implemented:** the decision-model router, behind `graffy chat --route=decider`
 — the `Decider` seam in `graffy_core::route`, the HTTP adapter in
 `graffy-providers/src/decider.rs`, `route_when` criteria in graph specs, and
@@ -173,6 +173,14 @@ can both be replayed. Confirmation applies across sessions within this Graffy
 home. The prompt text and graph instructions stay out of the lesson index.
 Exact matching limits what one operator judgment can teach.
 
-## Still open
+## Default entry point (2026-12-05)
 
-Changing the default routing policy remains open under #17.
+Running `graffy` starts a new live chat with the phrase router. A terminal on
+both stdin and stdout opens the full-screen composer. Redirecting either
+stream selects the line-by-line frontend. Both paths use the same routing
+graph, lessons, per-message `/chat` override and resume commands.
+
+The explicit commands retain their roles. `graffy tui` opens the journal
+browser. `graffy chat` takes its routing, graph, session and model options
+from the user. The default entry point uses the usual configured model tiers
+for the graph that answers.

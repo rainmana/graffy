@@ -169,6 +169,19 @@ fn rust_log_can_still_silence_everything() {
 }
 
 #[test]
+fn piped_default_chat_shows_configuration_warnings_and_an_offline_example() {
+    let out = Sandbox::new().run(&[], &[("GRAFFY_MODEL_FAST", "no-colon-here")]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains(MALFORMED_BINDING), "{}", stderr(&out));
+    assert!(stderr(&out).contains("graffy chat --offline --route"));
+    assert!(
+        !stdout(&out).contains(MALFORMED_BINDING),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
 fn warnings_stay_visible_by_default_and_keep_off_stdout() {
     let home = Sandbox::new();
     let out = home.run(&["doctor"], &[("GRAFFY_MODEL_FAST", "no-colon-here")]);

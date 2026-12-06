@@ -43,8 +43,10 @@ Sequential Thinking, Decision Framework and Prompt Router.
 
 `graffy chat` reads a line. `graffy chat --tui` receives the same input from
 the Ratatui composer. In both frontends, `ChatGraphs::pick` selects the graph.
-A new chat starts on Default Conversation unless the user pins a graph with
-`--graph` or enables routing. Desktop and web interfaces remain tabled.
+Bare `graffy` enables phrase routing and selects the composer when both stdin
+and stdout are terminals. With either stream redirected it selects plain chat.
+Explicit `graffy chat` starts on Default Conversation unless the user pins a
+graph with `--graph` or enables routing. Desktop and web interfaces remain tabled.
 [Chat orchestration](../src/main.rs) · [Chat design](adr/0010-chat-through-graphs.md)
 
 - With `--route`, Graffy runs the built-in router over registered graphs that

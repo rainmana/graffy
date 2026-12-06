@@ -359,6 +359,43 @@ fn piped_chat_lines_are_never_read_as_approvals() {
     }));
 }
 
+#[cfg(unix)]
+#[test]
+fn bare_graffy_opens_the_chat_composer_in_a_terminal() {
+    let h = Sandbox::new();
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
+    let output = Command::new("python3")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("TERM", "xterm-256color")
+        .env("GRAFFY_HOME", &h.0)
+        .env("GRAFFY_MODEL_BALANCED", "ollama:fixture")
+        .env("OLLAMA_API_BASE_URL", "http://127.0.0.1:1")
+        .args([
+            driver,
+            "15",
+            env!("CARGO_BIN_EXE_graffy"),
+            "---",
+            "expect=\x1b[?1049h",
+            "expect=graffy chat",
+            "expect=ready",
+            "send=/quit\r",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        err(&output),
+        out(&output)
+    );
+    assert!(
+        out(&output).contains("\x1b[?1049l"),
+        "chat restored the terminal"
+    );
+    assert!(h.runs().is_empty());
+}
+
 /// Issue #35. Approvals are only read from a terminal, so this drives the real
 /// binary inside a pseudo-terminal (`tests/fixture/pty_drive.py`, python3 —
 /// already required by the MCP fixture) and types what a human would.

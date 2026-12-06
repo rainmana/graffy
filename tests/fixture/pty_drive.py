@@ -17,11 +17,14 @@ timed out (the missing text is named on stderr). The terminal transcript is
 written to stdout either way. Standard library only; Unix only.
 """
 
+import fcntl
 import os
 import pty
 import select
 import signal
+import struct
 import sys
+import termios
 import time
 
 
@@ -32,6 +35,8 @@ def main() -> int:
 
     pid, terminal = pty.fork()
     if pid == 0:
+        # A new pseudo-terminal may start with no rows or columns in CI.
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
         os.execvp(command[0], command)
 
     seen = b""
