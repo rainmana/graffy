@@ -205,6 +205,7 @@ pub fn event_kind(frame: &wire::RunEvent) -> &'static str {
         Some(Event::BoundaryEvent(_)) => "boundary_event",
         Some(Event::Segmentation(_)) => "segmentation",
         Some(Event::GraphRouting(_)) => "graph_routing",
+        Some(Event::LessonConfirmed(_)) => "lesson_confirmed",
         None => "empty",
     }
 }

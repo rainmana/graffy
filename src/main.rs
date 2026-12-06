@@ -4,6 +4,7 @@
 //! inspectable, durable, shareable agent graph. See docs/ARCHITECTURE.md.
 
 mod input;
+mod lessons;
 mod rating;
 mod turn;
 
@@ -44,6 +45,11 @@ enum Command {
     Tui,
     /// Create the graffy home (default ~/.graffy) and seed the store.
     Init,
+    /// Show prompting advice from confirmed repairs, or distill a journal pair.
+    Lessons {
+        #[command(subcommand)]
+        command: Option<lessons::LessonCommand>,
+    },
     /// Fold run journals into research metrics (the MCW dataset, aggregated).
     Metrics {
         /// Directory of .journal files (default: <home>/runs).
@@ -345,6 +351,7 @@ async fn main() -> anyhow::Result<()> {
             }
             McpCommand::List => mcp_list().await,
         },
+        Command::Lessons { command } => lessons::run(command).await,
         Command::Doctor => doctor().await,
     }
 }
@@ -1271,6 +1278,7 @@ async fn load_session_runs(
             || m.run_kind == wire::RunKind::RatingObservation as i32
             // A routing run is about a prompt; it is never a conversation turn.
             || m.run_kind == wire::RunKind::Routing as i32
+            || m.run_kind == wire::RunKind::LessonDistillation as i32
         {
             continue;
         }
@@ -2415,6 +2423,18 @@ fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
         println!("\nevent frames:");
         for frame in &events {
             println!("  #{:<4} {}", frame.seq, event_kind(frame));
+            if let Some(wire::run_event::Event::LessonConfirmed(lesson)) = &frame.event {
+                println!(
+                    "        {}
+        failure {} · {}
+        repair  {} · {}",
+                    lesson.advice,
+                    lesson.failure_id,
+                    lesson.failure_ref,
+                    lesson.repair_id,
+                    lesson.repair_ref
+                );
+            }
         }
     }
     println!("\ntip: graffy replay {} --tui", journal.display());

@@ -18,6 +18,8 @@
 //! temporal knowledge graph with validity windows — all in this same file,
 //! all behind migrations (`meta.schema_version`).
 
+pub mod lessons;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -67,6 +69,16 @@ CREATE TABLE IF NOT EXISTS graphs (
   spec_sha256  TEXT NOT NULL,
   installed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS confirmed_lessons (
+  repair_ref TEXT PRIMARY KEY,
+  graph_id TEXT NOT NULL,
+  spec_sha256 TEXT NOT NULL,
+  mode INTEGER NOT NULL,
+  operation INTEGER NOT NULL,
+  advice TEXT NOT NULL,
+  confirmation_ref TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS confirmed_lessons_graph ON confirmed_lessons(graph_id, spec_sha256);
 CREATE TABLE IF NOT EXISTS runs (
   run_id        TEXT PRIMARY KEY,
   graph_id      TEXT NOT NULL,

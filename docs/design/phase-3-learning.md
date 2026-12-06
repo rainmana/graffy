@@ -70,7 +70,7 @@ heuristic detectors are future work that the journal format already supports.
 - **C3 — feedback meta-eval**: optional judge-the-judge pass scoring the
   critique's specificity and actionability before it is trusted as feedback;
   doubles as the **model-rater path for HRDM sampling** (§4).
-- **C4 — durable Lessons**: distill resolved failure→repair pairs into a
+- **C4 — durable Lessons** (implemented for operator-confirmed pairs, [ADR-0016](../adr/0016-confirmed-repair-lessons.md)): distill resolved failure→repair pairs into a
   lessons store (libSQL), injected two ways: agent-facing (knowledge added
   to matching future graphs) and human-facing (`graffy lessons` — plain
   language prompting advice citing the MCW construct, e.g. "your skill

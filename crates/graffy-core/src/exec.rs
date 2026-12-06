@@ -932,6 +932,17 @@ impl NodeBehavior for ModelNode {
                 .to_owned()
         });
         let mut context_sections: Vec<String> = Vec::new();
+        for iu in ctx.ledger.iter().filter(|iu| {
+            iu.attributes
+                .get("role")
+                .is_some_and(|r| r == "durable-lesson")
+        }) {
+            consume(iu);
+            context_sections.push(format!(
+                "[prompting advice from a confirmed repair] {}",
+                iu.payload_text
+            ));
+        }
         if let Some(roles) = ctx.param_str("context_roles") {
             for role in roles.split(',').map(str::trim).filter(|r| !r.is_empty()) {
                 if let Some(iu) = ctx
@@ -1107,6 +1118,16 @@ impl NodeBehavior for VerifyNode {
             .iter()
             .filter(|iu| consumed.contains(iu.id.as_str()))
             .map(|iu| {
+                if iu
+                    .attributes
+                    .get("role")
+                    .is_some_and(|r| r == "durable-lesson")
+                {
+                    return format!(
+                        "Prior prompting guidance (IU {}):\n{}",
+                        iu.id, iu.payload_text
+                    );
+                }
                 format!(
                     "Source IU {} (receipts {:?}):\n{}",
                     iu.id, iu.evidence_ids, iu.payload_text
@@ -1296,6 +1317,12 @@ impl NodeBehavior for ApprovalNode {
 // The executor
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+pub struct LessonHint {
+    pub advice: String,
+    pub confirmation_ref: String,
+}
+
 /// Input for one run.
 #[derive(Debug, Clone, Default)]
 pub struct RunInput {
@@ -1321,6 +1348,8 @@ pub struct RunInput {
     /// exchange history. Journaled as role="boundary-history" IUs — never
     /// as new boundary turns.
     pub prior_boundary: Vec<(String, String)>,
+    /// Graph-revision-specific guidance with its distillation event reference.
+    pub lessons: Vec<LessonHint>,
     /// C2: repair context from a prior attempt in the same session. Empty
     /// for first attempts. Each item becomes a CORRECTION IU at run start
     /// and a journaled RepairAction (with honest costs) at run end.
@@ -1466,6 +1495,23 @@ impl Executor {
 
         let mut ledger: Vec<mcw::InformationUnit> = Vec::new();
 
+        for lesson in &input.lessons {
+            let iu = mcw::InformationUnit {
+                id: IuId::generate().to_string(),
+                session_id: session_id.clone(),
+                run_id: run_id.clone(),
+                kind: mcw::IuKind::Other as i32,
+                payload_text: lesson.advice.clone(),
+                created_at: Some(now_ts()),
+                attributes: HashMap::from([
+                    ("role".into(), "durable-lesson".into()),
+                    ("confirmation_ref".into(), lesson.confirmation_ref.clone()),
+                ]),
+                ..Default::default()
+            };
+            journal.append(Event::IuRecorded(iu.clone()))?;
+            ledger.push(iu);
+        }
         // C2: cross-run repair context. The judge's critique from a prior
         // attempt enters this run as CORRECTION IUs on the same
         // "review-feedback" channel the in-run revise loop already uses —
@@ -1554,7 +1600,7 @@ impl Executor {
         let mut final_text: Option<String> = None;
         // A routing run answers nothing; its result is the recorded decision.
         let is_routing = run_kind == wire::RunKind::Routing;
-        let mut routing_recorded = false;
+        let mut control_result_recorded = false;
         let mut notes: Vec<String> = Vec::new();
         let mut forced_status: Option<wire::RunStatus> = None;
 
@@ -1687,9 +1733,13 @@ impl Executor {
                 })
             });
             let records = std::mem::take(&mut ctx.records);
-            routing_recorded |= records
-                .iter()
-                .any(|record| matches!(record, Event::GraphRouting(_)));
+            control_result_recorded |= records.iter().any(|record| {
+                matches!(
+                    (run_kind, record),
+                    (wire::RunKind::Routing, Event::GraphRouting(_))
+                        | (wire::RunKind::LessonDistillation, Event::LessonConfirmed(_))
+                )
+            });
             drop(ctx);
 
             for event in records {
@@ -1889,6 +1939,7 @@ impl Executor {
                 // turn: it records no boundary contribution (ADR-0012).
                 if human_src
                     && !is_routing
+                    && run_kind != wire::RunKind::LessonDistillation
                     && (iu.kind == mcw::IuKind::Goal as i32
                         || iu.kind == mcw::IuKind::Correction as i32)
                 {
@@ -1982,7 +2033,7 @@ impl Executor {
             }
         }
 
-        let done = final_text.is_some() || (is_routing && routing_recorded);
+        let done = final_text.is_some() || control_result_recorded;
         let status = forced_status.unwrap_or(if done {
             wire::RunStatus::Succeeded
         } else {

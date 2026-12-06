@@ -63,6 +63,8 @@ enum RunKind {
   // A routing run: selects which graph an external prompt runs on (ADR-0012).
   // It is ABOUT a prompt — never a conversation turn, exchange or attempt.
   RUN_KIND_ROUTING = 5;
+  // An operator-confirmed lesson about two prior attempts.
+  RUN_KIND_LESSON_DISTILLATION = 6;
 }
 
 // First frame of every journal: what ran, from which spec, under which policy.
@@ -260,6 +262,19 @@ message SegmentationRecord {
 }
 
 // ---------------------------------------------------------------------------
+// Advice from one explicitly confirmed failure/repair pair.
+message ConfirmedLesson {
+  string graph_id = 1;
+  string spec_sha256 = 2;
+  string failure_id = 3;
+  string failure_ref = 4;
+  string repair_id = 5;
+  string repair_ref = 6;
+  graffy.mcw.v1.FailureMode mode = 7;
+  graffy.mcw.v1.RepairOperation operation = 8;
+  string advice = 9;
+}
+
 // The event stream
 // ---------------------------------------------------------------------------
 
@@ -295,5 +310,6 @@ message RunEvent {
 
     // ADR-0012 prompt-to-graph routing.
     GraphRoutingDecision graph_routing = 28;
+    ConfirmedLesson lesson_confirmed = 29;
   }
 }
