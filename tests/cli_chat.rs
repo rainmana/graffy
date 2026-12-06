@@ -557,6 +557,139 @@ fn routed_chat_runs_the_router_as_its_own_journaled_run() {
     assert!(!both.status.success());
 }
 
+#[cfg(unix)]
+#[test]
+fn graphify_routing_saves_and_runs_only_the_approved_prompt() {
+    let h = Sandbox::new();
+    let prompt = "Summarize my field notes";
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
+    let o = Command::new("python3")
+        .env("GRAFFY_HOME", &h.0)
+        .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
+        .env_remove("GRAFFY_RESEARCH_TOOL")
+        .env_remove("GRAFFY_DATA_DIR")
+        .args([
+            driver,
+            "20",
+            env!("CARGO_BIN_EXE_graffy"),
+            "chat",
+            "--offline",
+            "--route=graphify",
+            "---",
+        ])
+        .args([
+            "expect=you> ",
+            &format!("send={prompt}\n"),
+            "expect=[y]es approves",
+            "send=yes\n",
+            "expect=you> ",
+            &format!("send={prompt}\n"),
+            "expect=[y]es approves",
+            "send=y\n",
+            "expect=you> ",
+            "send=Decline this one\n",
+            "expect=[y]es approves",
+            "send=n\n",
+            "expect=you> ",
+            "send=help me decide, step by step\n",
+            "expect=you> ",
+            "send=pros and cons of renting\n",
+            "expect=you> ",
+            "send=/chat hello\n",
+            "expect=you> ",
+            "send=Cancel this one\n",
+            "expect=[y]es approves",
+            "interrupt",
+            "expect=you> ",
+            "send=/quit\n",
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}\n{}", err(&o), out(&o));
+    assert!(out(&o).contains(" --route=graphify"));
+    let runs = h.runs();
+    let (routes, turns): (Vec<_>, Vec<_>) = runs
+        .iter()
+        .partition(|(m, _)| m.run_kind == wire::RunKind::Routing as i32);
+    assert_eq!((routes.len(), turns.len()), (6, 6));
+    let decisions: Vec<_> = routes
+        .iter()
+        .filter_map(|(_, events)| graffy_core::route::decision_from(events))
+        .collect();
+    assert_eq!(decisions.len(), 5);
+    let id = &decisions[0].chosen_graph_id;
+    assert!(id.starts_with("graffy.prompt."));
+    assert_eq!(decisions[1].chosen_graph_id, *id);
+    for (route, decision) in routes.iter().zip(&decisions).take(2) {
+        assert_eq!(decision.router, "graphify");
+        assert!(!decision.fallback && decision.matched.is_empty());
+        let turn = turns
+            .iter()
+            .find(|(m, _)| m.routed_by_run_id == route.0.run_id)
+            .unwrap();
+        assert_eq!(turn.0.graph_id, *id);
+        assert_eq!(delivered(&turn.1), 1);
+        assert!(route.1.iter().any(|e| matches!(&e.event, Some(Event::Approval(a))
+            if a.decision == wire::ApprovalDecision::Approved as i32 && a.decided_by.starts_with("human"))));
+    }
+    assert!(decisions[2].fallback);
+    assert!(routes[2].1.iter().any(|e| matches!(&e.event, Some(Event::Approval(a)) if a.decision == wire::ApprovalDecision::Rejected as i32)));
+    assert!(decisions[3].fallback && decisions[3].matched.len() == 2);
+    assert_eq!(
+        decisions[4].chosen_graph_id,
+        "graffy.builtin.reasoning.decision-framework"
+    );
+    assert!(routes[3..5].iter().all(|(_, events)| {
+        events
+            .iter()
+            .all(|e| !matches!(&e.event, Some(Event::Approval(_))))
+    }));
+    assert!(turns[5].0.routed_by_run_id.is_empty());
+    assert!(routes[5].1.iter().any(|e| matches!(&e.event, Some(Event::RunFinished(r)) if r.status == wire::RunStatus::Cancelled as i32)));
+
+    let path = h.0.join("export.toml");
+    let exported = Command::new(env!("CARGO_BIN_EXE_graffy"))
+        .env("GRAFFY_HOME", &h.0)
+        .env_remove("GRAFFY_DATA_DIR")
+        .args(["graph", "export", id, "--out"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(exported.status.success(), "{}", err(&exported));
+    let toml = std::fs::read_to_string(path).unwrap();
+    let graph = GraphSpec::from_toml_str(&toml).unwrap();
+    assert!(graph.graph.route_on.is_empty());
+    assert!(toml.contains(prompt));
+    let pinned = h.chat(&["--graph", id], "Here are today's notes\n");
+    assert!(pinned.status.success(), "{}", err(&pinned));
+    let (manifest, events) = h.runs().pop().unwrap();
+    assert_eq!(manifest.graph_id, *id);
+    assert!(manifest.routed_by_run_id.is_empty());
+    assert_eq!(delivered(&events), 1);
+}
+
+#[test]
+fn piped_graphify_messages_cannot_approve_graph_creation() {
+    let h = Sandbox::new();
+    let o = h.chat(&["--route=graphify"], "Collect field notes\nyes\n");
+    assert!(o.status.success(), "{}", err(&o));
+    let runs = h.runs();
+    assert_eq!(runs.len(), 4);
+    for (manifest, events) in runs {
+        if manifest.run_kind == wire::RunKind::Routing as i32 {
+            assert!(graffy_core::route::decision_from(&events).unwrap().fallback);
+            assert!(
+                events
+                    .iter()
+                    .all(|e| !matches!(&e.event, Some(Event::Approval(_))))
+            );
+        } else {
+            assert_eq!(manifest.graph_id, "graffy.builtin.conversation");
+            assert_eq!(delivered(&events), 1);
+        }
+    }
+}
+
 /// A local stand-in for a decision-model server: answers every
 /// `POST /v1/systemone` with the same choice. Returns its base URL.
 fn decider_fixture(choice: &'static str, confidence: f64, body_delay: Duration) -> String {

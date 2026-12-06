@@ -172,7 +172,8 @@ message RoutingDecision {
 // chosen graph was the right one.
 message GraphRoutingDecision {
   string node_id = 1;
-  // How the choice was made. "phrases" = deterministic trigger-phrase match.
+  // "phrases" uses trigger phrases, "decider" uses a decision model, and
+  // "graphify" records a human choosing to create and run a graph.
   string router = 2;
   string chosen_graph_id = 3;
   string chosen_graph_name = 4;

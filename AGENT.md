@@ -203,8 +203,10 @@ critical path.
   decision model through the `graffy_core::route::Decider` seam (HTTP adapter:
   `graffy-providers/src/decider.rs`; Jev or a local Strands Decider). It has no
   defaults by design — endpoint, model and `GRAFFY_ROUTER_MIN_CONFIDENCE` are
-  all the human's to set — and it fails loudly rather than degrade. Still open
-  under issue #17: graphify-on-the-fly, embeddings, mis-routes as Lessons. The TUI chat has been exercised in a
+  all the human's to set — and it fails loudly rather than degrade. With
+  `--route=graphify`, a human can save an unmatched message as a graph and run
+  it. Generated graphs stay explicit-only. Embeddings and mis-routes as Lessons
+  remain open under issue #17. The TUI chat has been exercised in a
   pseudo-terminal and by render tests, not yet by a human on real terminals.
   Desktop/web is tabled indefinitely. The optional graph inspection view is not
   a prerequisite for chat.

@@ -45,6 +45,8 @@ pub enum MemoryError {
     Compile(#[from] CompileError),
     #[error("could not enable WAL for the store: libSQL returned journal mode {0}")]
     JournalMode(String),
+    #[error("graph '{0}' already exists with different contents")]
+    GraphConflict(String),
     #[error("store corruption: {0}")]
     Corrupt(String),
 }
@@ -284,6 +286,24 @@ impl Store {
         spec_toml: &str,
         source: &str,
     ) -> Result<GraphRecord, MemoryError> {
+        self.write_graph(spec_toml, source, true).await
+    }
+
+    /// Save a new graph or reuse identical TOML. An occupied ID never gets overwritten.
+    pub async fn register_graph_if_absent(
+        &self,
+        spec_toml: &str,
+        source: &str,
+    ) -> Result<GraphRecord, MemoryError> {
+        self.write_graph(spec_toml, source, false).await
+    }
+
+    async fn write_graph(
+        &self,
+        spec_toml: &str,
+        source: &str,
+        replace: bool,
+    ) -> Result<GraphRecord, MemoryError> {
         let spec = GraphSpec::from_toml_str(spec_toml)?;
         CompiledGraph::compile(&spec)?;
 
@@ -299,7 +319,8 @@ impl Store {
             spec_sha256: sha256_hex(spec_toml.as_bytes()),
             installed_at: unix_now(),
         };
-        self.conn
+        let changed = self
+            .conn
             .execute(
                 "INSERT INTO graphs
                    (id, name, version, description, tags, license, source,
@@ -314,7 +335,8 @@ impl Store {
                    source = excluded.source,
                    spec_toml = excluded.spec_toml,
                    spec_sha256 = excluded.spec_sha256,
-                   installed_at = excluded.installed_at",
+                   installed_at = excluded.installed_at
+                 WHERE ?11",
                 libsql::params![
                     record.id.clone(),
                     record.name.clone(),
@@ -326,9 +348,17 @@ impl Store {
                     record.spec_toml.clone(),
                     record.spec_sha256.clone(),
                     record.installed_at,
+                    i64::from(replace),
                 ],
             )
             .await?;
+        if changed == 0 {
+            return self
+                .get_graph(&record.id)
+                .await?
+                .filter(|existing| existing.spec_toml == spec_toml)
+                .ok_or(MemoryError::GraphConflict(record.id));
+        }
         Ok(record)
     }
 
@@ -733,6 +763,33 @@ mod tests {
         }
         let store = Store::open(&path).await.unwrap();
         assert_eq!(store.list_mcp_servers().await.unwrap().len(), 5);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn create_or_reuse_preserves_existing_graphs_and_their_provenance() {
+        let path = temp_db("register-if-absent");
+        let store = Store::open(&path).await.unwrap();
+        let toml = graffy_graphs::DEFAULT_CONVERSATION_TOML;
+        let first = store
+            .register_graph_if_absent(toml, "imported")
+            .await
+            .unwrap();
+        let reused = store
+            .register_graph_if_absent(toml, "authored")
+            .await
+            .unwrap();
+        assert_eq!(reused.source, first.source);
+        assert_eq!(reused.installed_at, first.installed_at);
+        let edited = format!("{toml}\n# local edit\n");
+        store.register_graph(&edited, "edited").await.unwrap();
+        assert!(
+            matches!(store.register_graph_if_absent(toml, "authored").await, Err(MemoryError::GraphConflict(id)) if id == first.id)
+        );
+        let current = store.get_graph(&first.id).await.unwrap().unwrap();
+        assert_eq!(current.spec_toml, edited);
+        assert_eq!(current.source, "edited");
         drop(store);
         std::fs::remove_file(path).unwrap();
     }

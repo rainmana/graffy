@@ -3,6 +3,7 @@
 //! Nothing — no prompt, no skill, no chat turn — executes outside an
 //! inspectable, durable, shareable agent graph. See docs/ARCHITECTURE.md.
 
+mod chat_graphify;
 mod input;
 mod lessons;
 mod rating;
@@ -134,7 +135,8 @@ enum Command {
         tui: bool,
         /// Route each message onto a registered graph that opted in with
         /// `route_on` (ADR-0012); anything else runs as plain conversation.
-        /// `--route` matches trigger phrases. `--route=decider` asks a
+        /// `--route` matches trigger phrases. `--route=graphify` offers to save
+        /// and run an unmatched prompt as a reusable graph. `--route=decider` asks a
         /// decision model instead (GRAFFY_DECIDER_URL, GRAFFY_DECIDER_MODEL,
         /// GRAFFY_DECIDER_API_KEY, GRAFFY_ROUTER_MIN_CONFIDENCE) — your
         /// messages are sent to that endpoint. Start a message with `/chat `
@@ -145,7 +147,7 @@ enum Command {
             num_args = 0..=1,
             require_equals = true,
             default_missing_value = "phrases",
-            value_parser = ["phrases", "decider"]
+            value_parser = ["phrases", "decider", "graphify"]
         )]
         route: Option<String>,
     },
@@ -991,11 +993,11 @@ async fn chat(
         .await?,
     );
     // Repeat how this chat was started so the printed command resumes it alike.
-    let resume_flags = match (&graph, route) {
+    let resume_flags = match (&graph, route_mode.as_deref()) {
         (Some(pinned), _) => format!(" --graph \"{pinned}\""),
-        (None, true) if route_mode.as_deref() == Some("decider") => " --route=decider".to_owned(),
-        (None, true) => " --route".to_owned(),
-        (None, false) => String::new(),
+        (None, Some(mode @ ("decider" | "graphify"))) => format!(" --route={mode}"),
+        (None, Some(_)) => " --route".to_owned(),
+        (None, None) => String::new(),
     };
     if tui {
         let history = resumed.map(|r| r.0).unwrap_or_default();
@@ -1094,7 +1096,14 @@ async fn chat(
         *active.lock().unwrap() = Some(cancellation.clone());
         let chosen = match show_model_progress(
             &model_progress,
-            graphs.pick(prompt, plain, session.clone(), &invoker, &cancellation),
+            graphs.pick(
+                prompt,
+                plain,
+                session.clone(),
+                &invoker,
+                &approvals,
+                &cancellation,
+            ),
         )
         .await
         {
@@ -2578,6 +2587,8 @@ struct ChatGraphs {
 }
 
 struct PromptRouter {
+    /// Present only in graphify mode. The inspector needs the current generated spec.
+    prompt_graph: Option<std::sync::Mutex<Option<GraphSpec>>>,
     spec: GraphSpec,
     spec_text: String,
     candidates: Vec<graffy_core::route::RouteCandidate>,
@@ -2640,6 +2651,7 @@ impl ChatGraphs {
         Ok(Self {
             floor,
             router: Some(PromptRouter {
+                prompt_graph: (mode == "graphify").then(Default::default),
                 spec,
                 spec_text,
                 candidates,
@@ -2657,12 +2669,27 @@ impl ChatGraphs {
             return Some(self.floor.spec.clone());
         }
         let router = self.router.as_ref()?;
-        router.specs.get(graph_id).map(|(spec, _)| spec.clone())
+        router
+            .specs
+            .get(graph_id)
+            .map(|(spec, _)| spec.clone())
+            .or_else(|| {
+                router
+                    .prompt_graph
+                    .as_ref()?
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|spec| spec.graph.id == graph_id)
+                    .cloned()
+            })
     }
 
     /// One plain line naming what the router can choose from.
     fn describe(&self) -> String {
         match &self.router {
+            Some(router) if router.prompt_graph.is_some() =>
+                "routing : phrase matching is on. When nothing matches, you can save the full prompt as a reusable graph and run it. /chat skips routing.".into(),
             Some(router) if router.candidates.is_empty() => {
                 "routing : on, but no registered graph declares route_on phrases — every message runs as plain conversation".into()
             }
@@ -2699,26 +2726,37 @@ impl ChatGraphs {
         plain: bool,
         session: Option<String>,
         invoker: &Arc<dyn ModelInvoker>,
+        approvals: &Arc<dyn ApprovalHandler>,
         cancellation: &graffy_core::control::Cancellation,
     ) -> anyhow::Result<TurnGraph> {
         let Some(router) = self.router.as_ref().filter(|_| !plain) else {
             return Ok(self.floor.clone());
         };
         let mut registry = graffy_core::exec::NodeRegistry::with_defaults();
-        registry.register(
-            "router",
-            Arc::new(graffy_core::route::RouterNode {
-                candidates: router.candidates.clone(),
-                floor: graffy_core::route::RouteCandidate {
-                    graph_id: self.floor.spec.graph.id.clone(),
-                    name: self.floor.spec.graph.name.clone(),
-                    route_on: Vec::new(),
-                    route_when: "Ordinary conversation, or none of the other options clearly fits."
-                        .into(),
-                },
-                decider: router.decider.clone(),
-            }),
-        );
+        let catalog = graffy_core::route::RouterNode {
+            candidates: router.candidates.clone(),
+            floor: graffy_core::route::RouteCandidate {
+                graph_id: self.floor.spec.graph.id.clone(),
+                name: self.floor.spec.graph.name.clone(),
+                route_on: Vec::new(),
+                route_when: "Ordinary conversation, or none of the other options clearly fits."
+                    .into(),
+            },
+            decider: router.decider.clone(),
+        };
+        let approved = Arc::new(std::sync::OnceLock::new());
+        if router.prompt_graph.is_some() {
+            registry.register(
+                "router",
+                Arc::new(chat_graphify::GraphifyRouter {
+                    phrases: catalog,
+                    approvals: approvals.clone(),
+                    approved: approved.clone(),
+                }),
+            );
+        } else {
+            registry.register("router", Arc::new(catalog));
+        }
         let executor = graffy_core::exec::Executor {
             registry,
             cancellation: cancellation.clone(),
@@ -2739,7 +2777,7 @@ impl ChatGraphs {
                 },
                 &runs_dir().join(format!("{}.journal", ulid_like_stamp())),
                 invoker.as_ref(),
-                &graffy_core::exec::AutoApprove,
+                approvals.as_ref(),
             )
             .await?;
         if let Err(err) = index_run(&router.spec, &router.spec_text, &outcome).await {
@@ -2751,7 +2789,27 @@ impl ChatGraphs {
         let decision =
             graffy_core::route::decision_from(&JournalReader::read_all(&outcome.journal_path)?)
                 .ok_or_else(|| anyhow::anyhow!("routing run recorded no decision"))?;
-        let mut chosen = if decision.fallback {
+        let mut chosen = if let Some(spec) = approved.get() {
+            anyhow::ensure!(
+                decision.chosen_graph_id == spec.graph.id && decision.router == "graphify",
+                "recorded routing choice differs from the approved graph"
+            );
+            let spec_text = spec.to_toml_string()?;
+            open_store()
+                .await?
+                .register_graph_if_absent(&spec_text, "authored")
+                .await?;
+            if let Some(current) = &router.prompt_graph {
+                *current.lock().unwrap() = Some(spec.clone());
+            }
+            TurnGraph {
+                spec: spec.clone(),
+                spec_text,
+                tools: connect_tools(spec).await?,
+                routed_by: None,
+                note: None,
+            }
+        } else if decision.fallback {
             self.floor.clone()
         } else {
             let (spec, spec_text) = router
@@ -2871,6 +2929,7 @@ async fn chat_tui(
                         turn.plain,
                         session.clone(),
                         &invoker,
+                        &approvals,
                         &cancellation,
                     )
                     .await
