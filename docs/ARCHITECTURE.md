@@ -85,7 +85,9 @@ verify back to draft for revision. [Shared runner](../src/turn.rs) ·
 
 `graffy replay` inspects an existing journal. `graffy chat --session <ID>`
 restores the visible transcript from recorded boundary events and accepts a
-new message. When a continued request and its history exceed the byte limit,
+new message. The smallest applicable context limit across the selected graph’s
+model tiers and possible revision tiers governs its shared history. When a
+continued request and its history exceed that limit,
 the context policy keeps the opening human turn, each explicit correction, and the newest
 turns that fit, and discloses omissions to the human, the model and the journal.
 If the required context cannot fit, the selected graph does not start.

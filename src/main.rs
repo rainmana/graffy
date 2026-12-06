@@ -12,6 +12,7 @@ mod rating;
 mod turn;
 
 use graffy_core::boundary::HistoryEntry;
+use graffy_core::context::ContextLimits;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -666,7 +667,7 @@ async fn run_graph(
     // Validate before starting any provider or MCP transport.
     graffy_core::graph::CompiledGraph::compile(&spec)?;
     let max_attempts = max_attempts_from(retry.as_deref())?;
-    let context_max_bytes = context_max_bytes()?;
+    let context_limits = context_limits()?;
     if tui && (max_attempts > 1 || session.is_some() || correction) {
         anyhow::bail!(
             "--retry, --session and --correction require plain CLI mode; `graffy chat --tui` is the interactive view"
@@ -682,12 +683,9 @@ async fn run_graph(
     }
     // The context policy runs before any provider or MCP transport starts.
     let history = match &session {
-        Some(id) => turn::TurnHistory::select(
-            &spec,
-            &prompt,
-            hydrate_history(id).await?,
-            context_max_bytes,
-        )?,
+        Some(id) => {
+            turn::TurnHistory::select(&spec, &prompt, hydrate_history(id).await?, &context_limits)?
+        }
         None => turn::TurnHistory::none(),
     };
     if let Some(notice) = history.notice() {
@@ -784,24 +782,44 @@ fn max_attempts_from(retry: Option<&str>) -> anyhow::Result<u32> {
         .ok_or_else(|| anyhow::anyhow!("--retry is too large"))
 }
 
-/// The human's own limit on a continued turn's input, in UTF-8 bytes
-/// (ADR-0014). Unset means the graph's token budget decides. graffy does not
-/// know any model's context window, so it never guesses a value here.
-fn context_max_bytes() -> anyhow::Result<Option<u64>> {
-    const KEY: &str = "GRAFFY_CONTEXT_MAX_BYTES";
-    match std::env::var(KEY) {
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(err) => anyhow::bail!("{KEY} is unreadable: {err}"),
-        Ok(value) => value
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .filter(|bytes| *bytes > 0)
-            .map(Some)
-            .ok_or_else(|| {
-                anyhow::anyhow!("{KEY} must be a positive whole number of bytes, got '{value}'")
-            }),
+/// Parse the global and per-tier limits on continued-turn input (ADR-0014).
+/// Tiers with no configured limit fall back to the graph's token budget.
+fn context_limits() -> anyhow::Result<ContextLimits> {
+    const GLOBAL: &str = "GRAFFY_CONTEXT_MAX_BYTES";
+    const PREFIX: &str = "GRAFFY_CONTEXT_MAX_BYTES_";
+    let mut limits = ContextLimits::default();
+    for (key, value) in std::env::vars_os() {
+        let Some(key) = key.to_str() else { continue };
+        let tier = if key == GLOBAL {
+            None
+        } else if let Some(tier) = key.strip_prefix(PREFIX) {
+            anyhow::ensure!(
+                !tier.is_empty(),
+                "{key} needs a tier suffix, e.g. {PREFIX}BALANCED"
+            );
+            // The provider uses the tier's uppercase ASCII suffix for env lookups.
+            anyhow::ensure!(
+                tier == tier.to_ascii_uppercase(),
+                "{key}: use {PREFIX}{} for this tier",
+                tier.to_ascii_uppercase()
+            );
+            Some(tier)
+        } else {
+            continue;
+        };
+        let bytes = value
+            .to_str()
+            .and_then(|v| v.trim().parse::<std::num::NonZeroU64>().ok())
+            .ok_or_else(|| anyhow::anyhow!("{key} must be a positive whole number of bytes"))?
+            .get();
+        match tier {
+            Some(tier) => {
+                limits.by_tier.insert(tier.to_owned(), bytes);
+            }
+            None => limits.global = Some(bytes),
+        }
     }
+    Ok(limits)
 }
 
 /// Visible boundary history of an existing session, for model context.
@@ -982,7 +1000,7 @@ async fn chat(
     graffy_core::graph::CompiledGraph::compile(&spec)?;
     let max_attempts = max_attempts_from(retry.as_deref())?;
     // A bad limit stops the chat before it starts, not at the first long turn.
-    let context_max_bytes = context_max_bytes()?;
+    let context_limits = context_limits()?;
     if let Some((history, session_graph, unconfirmed)) = &resumed {
         if *unconfirmed {
             eprintln!("warning: {UNCONFIRMED_HISTORY}");
@@ -1029,7 +1047,7 @@ async fn chat(
         let session = chat_tui(
             graphs,
             max_attempts,
-            context_max_bytes,
+            context_limits,
             invoker,
             model_progress,
             history,
@@ -1144,16 +1162,16 @@ async fn chat(
             println!("routing : {note}");
         }
         let (spec, spec_text) = (&chosen.spec, &chosen.spec_text);
-        let history =
-            match turn::TurnHistory::select(spec, prompt, prior_boundary, context_max_bytes) {
-                Ok(history) => history,
-                Err(err) => {
-                    *active.lock().unwrap() = None;
-                    unreleased += 1;
-                    eprintln!("turn not started: {err}");
-                    continue;
-                }
-            };
+        let history = match turn::TurnHistory::select(spec, prompt, prior_boundary, &context_limits)
+        {
+            Ok(history) => history,
+            Err(err) => {
+                *active.lock().unwrap() = None;
+                unreleased += 1;
+                eprintln!("turn not started: {err}");
+                continue;
+            }
+        };
         if let Some(notice) = history.notice() {
             eprintln!("warning: {notice}");
         }
@@ -2537,11 +2555,20 @@ async fn doctor() -> anyhow::Result<()> {
     }
     // The context policy's limit (ADR-0014), read exactly as a turn reads it.
     println!("\ncontext limit for continued sessions (GRAFFY_CONTEXT_MAX_BYTES):");
-    match context_max_bytes() {
-        Ok(Some(bytes)) => println!("  {bytes} bytes, set by you — it overrides every graph"),
-        Ok(None) => println!(
-            "  not set — each graph's token budget decides; a graph without one is not bounded"
-        ),
+    match context_limits() {
+        Ok(limits) => {
+            match limits.global {
+                Some(bytes) => println!(
+                    "  {bytes} bytes, set by GRAFFY_CONTEXT_MAX_BYTES for tiers without overrides"
+                ),
+                None => println!(
+                    "  default: each graph's token budget decides; a graph without one is not bounded"
+                ),
+            }
+            for (tier, bytes) in &limits.by_tier {
+                println!("  GRAFFY_CONTEXT_MAX_BYTES_{tier}: {bytes} bytes");
+            }
+        }
         Err(err) => println!("  not usable: {err}"),
     }
     // The decision-model router (`chat --route=decider`). Checked exactly as
@@ -2955,7 +2982,7 @@ fn decider_from_env(progress: ModelProgress) -> anyhow::Result<graffy_core::rout
 async fn chat_tui(
     graphs: Arc<ChatGraphs>,
     max_attempts: u32,
-    context_max_bytes: Option<u64>,
+    context_limits: ContextLimits,
     invoker: Arc<dyn ModelInvoker>,
     model_progress: ModelProgress,
     history: Vec<(String, String)>,
@@ -2982,6 +3009,7 @@ async fn chat_tui(
             .collect(),
         session,
         move |turn: graffy_tui::ChatTurn, tap, approvals, cancellation| {
+            let context_limits = context_limits.clone();
             let (invoker, graphs, current) = (invoker.clone(), graphs.clone(), for_turns.clone());
             async move {
                 let mut reply = graffy_tui::ChatReply::default();
@@ -3021,7 +3049,7 @@ async fn chat_tui(
                     &spec,
                     &turn.prompt,
                     prior_boundary,
-                    context_max_bytes,
+                    &context_limits,
                 ) {
                     Ok(history) => history,
                     Err(err) => {

@@ -1,9 +1,11 @@
 //! Plain commands are quiet by default (issue #34): INFO log lines appear only
 //! when asked for with `-v` or `RUST_LOG`, warnings stay visible, and every
 //! diagnostic goes to stderr so stdout is the command's own output.
+mod support;
+
 use std::{
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
 };
 
 /// The INFO line `open_store` logs when it seeds the built-in graphs into a
@@ -26,7 +28,7 @@ impl Sandbox {
         Self(p)
     }
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_graffy"));
+        let mut c = support::command(env!("CARGO_BIN_EXE_graffy"));
         c.env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
             .env_remove("GRAFFY_RESEARCH_TOOL")

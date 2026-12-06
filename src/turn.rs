@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use graffy_core::boundary::HistoryEntry;
-use graffy_core::context::{self, ContextLimit};
+use graffy_core::context::{self, ContextLimits};
 use graffy_core::control::{Cancellation, RemainingBudget};
 use graffy_core::exec::{
     ApprovalHandler, Executor, ModelInvoker, RepairFeedback, RunInput, RunOutcome, ToolInvoker,
@@ -66,21 +66,16 @@ impl TurnHistory {
 
     /// Apply the context policy to a continued session's hydrated history.
     ///
-    /// `max_bytes` is the human's own limit (`GRAFFY_CONTEXT_MAX_BYTES`) and
-    /// wins when set; otherwise the limit is the one the graph's token budget
-    /// implies. A graph with no token budget implies none, and the history is
-    /// then carried whole. An error means the turn cannot be sent within the
-    /// limit: nothing has run and no model was called.
+    /// The selected graph's model tiers determine the common history limit.
+    /// With no applicable limit, the turn carries the whole history. An error
+    /// stops the target graph before it starts.
     pub fn select(
         spec: &GraphSpec,
         prompt: &str,
         hydrated: Vec<HistoryEntry>,
-        max_bytes: Option<u64>,
+        limits: &ContextLimits,
     ) -> anyhow::Result<Self> {
-        let limit = max_bytes
-            .map(ContextLimit::explicit)
-            .or_else(|| ContextLimit::from_graph(spec));
-        let Some(limit) = limit else {
+        let Some(limit) = limits.for_graph(spec) else {
             return Ok(Self {
                 entries: hydrated,
                 notice: None,
@@ -380,7 +375,7 @@ mod tests {
         // 8000 tokens shared by the graph's two model-calling nodes (draft,
         // verify) is a 4000-byte input limit. No human override is set.
         let (spec, spec_text) = conversation(8_000);
-        let limit = ContextLimit::from_graph(&spec).unwrap();
+        let limit = context::ContextLimit::from_graph(&spec).unwrap();
         assert_eq!(limit.max_bytes, 4_000);
         let hydrated = long_session();
         let whole: usize = hydrated
@@ -390,7 +385,8 @@ mod tests {
         assert!(whole as u64 > limit.max_bytes, "the session must not fit");
 
         let prompt = "how far is the moon?";
-        let history = TurnHistory::select(&spec, prompt, hydrated, None).unwrap();
+        let history =
+            TurnHistory::select(&spec, prompt, hydrated, &ContextLimits::default()).unwrap();
         let notice = history.notice().expect("the human is told").to_owned();
         assert!(notice.contains("the opening human turn"), "{notice}");
         assert!(notice.contains("8000-token budget"), "{notice}");
@@ -458,25 +454,134 @@ mod tests {
     #[test]
     fn a_turn_that_cannot_keep_the_opening_constraint_is_refused_before_any_model_call() {
         let (spec, _) = conversation(8_000);
-        let error = TurnHistory::select(&spec, "next", long_session(), Some(200))
-            .err()
-            .expect("200 bytes cannot hold the request, the opening turn and the notice");
+        let error = TurnHistory::select(
+            &spec,
+            "next",
+            long_session(),
+            &ContextLimits {
+                global: Some(200),
+                ..Default::default()
+            },
+        )
+        .err()
+        .expect("200 bytes cannot hold the request, the opening turn and the notice");
         let message = error.to_string();
         assert!(message.contains("turn not sent"), "{message}");
         assert!(message.contains("GRAFFY_CONTEXT_MAX_BYTES"), "{message}");
     }
 
     #[test]
+    fn each_model_tier_falls_back_independently_and_custom_tiers_can_widen_the_limit() {
+        let (mut spec, _) = conversation(2_000);
+        let mut limits = ContextLimits::default();
+        limits.by_tier.insert("BALANCED".into(), 5_000);
+        limits.by_tier.insert("FAST".into(), 1);
+        // A frontier revision still needs the graph-derived 1,000-byte share.
+        assert_eq!(limits.for_graph(&spec).unwrap().max_bytes, 1_000);
+        limits.global = Some(800);
+        assert_eq!(limits.for_graph(&spec).unwrap().max_bytes, 800);
+        spec.policy.routing.on_quality_fail = Some("halt".into());
+        assert_eq!(limits.for_graph(&spec).unwrap().max_bytes, 5_000);
+        // A pass-only edge cannot escalate its target, even with a ladder.
+        spec.policy.routing.on_quality_fail = Some("escalate".into());
+        spec.edges
+            .iter_mut()
+            .find(|edge| edge.from == "verify" && edge.to == "draft")
+            .unwrap()
+            .when = Some("verdict == 'pass'".into());
+        assert_eq!(limits.for_graph(&spec).unwrap().max_bytes, 5_000);
+        // Undeclared model tiers use balanced. Custom tiers outside the ladder
+        // have only their own limit, even on an unbudgeted graph.
+        spec.policy.budget.max_tokens = None;
+        limits.global = None;
+        for node in &mut spec.nodes {
+            node.model_tier = (node.kind == "verify").then(|| "local_review".into());
+        }
+        limits.by_tier.insert("LOCAL_REVIEW".into(), 600);
+        assert_eq!(limits.for_graph(&spec).unwrap().max_bytes, 600);
+        spec.nodes.retain(|n| n.kind == "intake");
+        assert!(limits.for_graph(&spec).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_escalated_draft_receives_the_same_history_sized_for_its_tier() {
+        #[derive(Default)]
+        struct ReviseOnce(Mutex<Vec<ModelRequest>>);
+
+        #[async_trait::async_trait]
+        impl ModelInvoker for ReviseOnce {
+            async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
+                let mut answer = OfflineEcho.complete(request).await?;
+                let mut requests = self.0.lock().unwrap();
+                if request.purpose == "verify" && !requests.iter().any(|r| r.purpose == "verify") {
+                    answer.text = "REVISE: try again".into();
+                }
+                requests.push(request.clone());
+                Ok(answer)
+            }
+        }
+
+        let (spec, spec_text) = conversation(100_000);
+        let limits = ContextLimits {
+            global: Some(25_000),
+            by_tier: [("FRONTIER".into(), 1_200)].into(),
+        };
+        let mut prior = long_session();
+        prior[100].role = graffy_core::boundary::BoundaryRole::Correction;
+        prior[100].content = "Keep all lengths in µm.".into();
+        let history = TurnHistory::select(&spec, "distance?", prior, &limits).unwrap();
+        assert!(
+            history
+                .notice()
+                .unwrap()
+                .contains("GRAFFY_CONTEXT_MAX_BYTES_FRONTIER")
+        );
+        let invoker = ReviseOnce::default();
+        let journal =
+            std::env::temp_dir().join(format!("{}.journal", graffy_core::id::RunId::generate()));
+        let outcome = Executor::default()
+            .run(
+                &spec,
+                &spec_text,
+                RunInput {
+                    prompt: "distance?".into(),
+                    prior_boundary: history.entries,
+                    ..Default::default()
+                },
+                &journal,
+                &invoker,
+                &AutoApprove,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, wire::RunStatus::Succeeded);
+        let requests = invoker.0.lock().unwrap();
+        let drafts: Vec<_> = requests.iter().filter(|r| r.purpose == "draft").collect();
+        assert_eq!(
+            drafts.iter().map(|r| r.tier.as_str()).collect::<Vec<_>>(),
+            ["balanced", "frontier"]
+        );
+        let selected = &drafts[0].prompt;
+        assert!(selected.len() <= 1_200);
+        assert!(selected.contains("GRAFFY_CONTEXT_MAX_BYTES_FRONTIER"));
+        assert!(selected.contains(CONSTRAINT) && selected.contains("Keep all lengths in µm."));
+        assert!(drafts[1].prompt.starts_with(selected));
+        std::fs::remove_file(journal).unwrap();
+    }
+
+    #[test]
     fn a_session_that_fits_and_a_graph_without_a_budget_carry_history_whole() {
         let (mut spec, _) = conversation(200_000);
         let short = vec![entry("human", CONSTRAINT), entry("ai", "Understood.")];
-        let fits = TurnHistory::select(&spec, "next", short.clone(), None).unwrap();
+        let fits =
+            TurnHistory::select(&spec, "next", short.clone(), &ContextLimits::default()).unwrap();
         assert_eq!(fits.entries, short);
         assert!(fits.notice().is_none());
 
         // No budget, no override: graffy knows of no limit and invents none.
         spec.policy.budget.max_tokens = None;
-        let unbounded = TurnHistory::select(&spec, "next", long_session(), None).unwrap();
+        let unbounded =
+            TurnHistory::select(&spec, "next", long_session(), &ContextLimits::default()).unwrap();
         assert_eq!(unbounded.entries.len(), 202);
         assert!(unbounded.notice().is_none());
     }

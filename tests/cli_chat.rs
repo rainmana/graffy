@@ -1,5 +1,7 @@
 //! ADR-0010 acceptance journeys for `graffy chat`, through the real CLI and
 //! the real runtime, using only the offline invoker.
+mod support;
+
 use graffy_core::{
     journal::{JournalReader, wire},
     spec::GraphSpec,
@@ -8,7 +10,7 @@ use std::{
     collections::BTreeSet,
     io::Write,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
     time::Duration,
 };
 use wire::run_event::Event;
@@ -27,7 +29,7 @@ impl Sandbox {
         self.chat_env(args, input, &[])
     }
     fn chat_env(&self, args: &[&str], input: &str, env: &[(&str, &str)]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_graffy"))
+        let mut child = support::command(env!("CARGO_BIN_EXE_graffy"))
             .env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
             // The decider is configured only by what a test passes in.
@@ -40,8 +42,6 @@ impl Sandbox {
             .env_remove("GRAFFY_DECIDER_TIMEOUT_SECS")
             .env_remove("GRAFFY_DECIDER_API_KEY")
             .env_remove("GRAFFY_ROUTER_MIN_CONFIDENCE")
-            // So is the context limit: unset, the graph's budget decides.
-            .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
             .env_remove("GRAFFY_RESEARCH_TOOL")
             .envs(env.iter().copied())
             .arg("chat")
@@ -102,7 +102,7 @@ fn delivered(events: &[wire::RunEvent]) -> usize {
 
 fn register_research_fixture(h: &Sandbox, option: &str) {
     let stdio = format!("python3 crates/graffy-mcp/tests/fixture/mini_server.py {option}");
-    let output = Command::new(env!("CARGO_BIN_EXE_graffy"))
+    let output = support::command(env!("CARGO_BIN_EXE_graffy"))
         .env("GRAFFY_HOME", &h.0)
         .env_remove("GRAFFY_DATA_DIR")
         .args([
@@ -364,7 +364,7 @@ fn piped_chat_lines_are_never_read_as_approvals() {
 fn bare_graffy_opens_the_chat_composer_in_a_terminal() {
     let h = Sandbox::new();
     let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
-    let output = Command::new("python3")
+    let output = support::command("python3")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("TERM", "xterm-256color")
@@ -431,7 +431,7 @@ fn check_abandoned_approval(
     expected_status: wire::RunStatus,
 ) {
     let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
-    let o = Command::new("python3")
+    let o = support::command("python3")
         .env("GRAFFY_HOME", &h.0)
         .env("GRAFFY_CONTEXT_MAX_BYTES", "512")
         .env_remove("GRAFFY_RESEARCH_TOOL")
@@ -604,9 +604,8 @@ fn graphify_routing_saves_and_runs_only_the_approved_prompt() {
     let h = Sandbox::new();
     let prompt = "Summarize my field notes";
     let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
-    let o = Command::new("python3")
+    let o = support::command("python3")
         .env("GRAFFY_HOME", &h.0)
-        .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
         .env_remove("GRAFFY_RESEARCH_TOOL")
         .env_remove("GRAFFY_DATA_DIR")
         .args([
@@ -689,7 +688,7 @@ fn graphify_routing_saves_and_runs_only_the_approved_prompt() {
     assert!(routes[5].1.iter().any(|e| matches!(&e.event, Some(Event::RunFinished(r)) if r.status == wire::RunStatus::Cancelled as i32)));
 
     let path = h.0.join("export.toml");
-    let exported = Command::new(env!("CARGO_BIN_EXE_graffy"))
+    let exported = support::command(env!("CARGO_BIN_EXE_graffy"))
         .env("GRAFFY_HOME", &h.0)
         .env_remove("GRAFFY_DATA_DIR")
         .args(["graph", "export", id, "--out"])
@@ -1136,7 +1135,7 @@ fn doctor_reports_a_non_utf8_decider_timeout() {
     use std::os::unix::ffi::OsStrExt;
 
     let home = Sandbox::new();
-    let output = Command::new(env!("CARGO_BIN_EXE_graffy"))
+    let output = support::command(env!("CARGO_BIN_EXE_graffy"))
         .arg("doctor")
         .env("GRAFFY_HOME", &home.0)
         .env_remove("GRAFFY_DATA_DIR")
@@ -1276,6 +1275,63 @@ fn resumed_chat_pins_a_recorded_correction_or_refuses_the_turn() {
         runs.len(),
         "no target run should have started"
     );
+}
+
+#[test]
+fn routed_chat_applies_the_tier_limits_of_the_graph_it_selected() {
+    let home = Sandbox::new();
+    let seed = home.chat(&[], "Keep measurements in centimeters.\n");
+    let session = session_of(&seed);
+    let output = home.chat_env(
+        &["--session", &session, "--route"],
+        "Hello there\nWhat are the pros and cons of renting?\n",
+        &[("GRAFFY_CONTEXT_MAX_BYTES_FAST", "1")],
+    );
+    assert!(!output.status.success());
+    assert!(out(&output).contains("running 'Decision Framework'"));
+    assert!(
+        err(&output).contains("turn not sent")
+            && err(&output).contains("GRAFFY_CONTEXT_MAX_BYTES_FAST")
+    );
+    let runs = home.runs();
+    assert_eq!(
+        runs.iter()
+            .filter(|(_, events)| delivered(events) == 1)
+            .count(),
+        2,
+        "the seed and conversation-floor follow-up both fit"
+    );
+    assert!(!runs.iter().any(|(manifest, _)| manifest.graph_id == "graffy.builtin.reasoning.decision-framework"));
+}
+
+#[test]
+fn invalid_tier_context_limits_stop_chat_and_are_reported_by_doctor() {
+    let home = Sandbox::new();
+    let key = "GRAFFY_CONTEXT_MAX_BYTES_LOCAL_REVIEW";
+    for value in ["", "0", "1.5", "-5"] {
+        let o = home.chat_env(&[], "hello\n", &[(key, value)]);
+        assert!(
+            !o.status.success()
+                && err(&o).contains(&format!("{key} must be a positive whole number"))
+        );
+    }
+    assert!(home.runs().is_empty());
+    for (value, expected) in [
+        ("450", "GRAFFY_CONTEXT_MAX_BYTES_LOCAL_REVIEW: 450 bytes"),
+        ("0", "not usable: GRAFFY_CONTEXT_MAX_BYTES_LOCAL_REVIEW"),
+    ] {
+        let o = support::command(env!("CARGO_BIN_EXE_graffy"))
+            .env("GRAFFY_HOME", &home.0)
+            .env(key, value)
+            .arg("doctor")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success() && out(&o).contains(expected),
+            "{}",
+            out(&o)
+        );
+    }
 }
 
 #[test]
