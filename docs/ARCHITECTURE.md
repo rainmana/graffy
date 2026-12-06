@@ -50,6 +50,9 @@ A new chat starts on Default Conversation unless the user pins a graph with
 - With `--route`, Graffy runs the built-in router over registered graphs that
   declare `route_on`. A whole-word phrase match on exactly one graph selects
   it. Zero or ambiguous matches select Default Conversation.
+- With `--route=graphify`, a phrase miss offers an interactive choice to save
+  the message as graph instructions and run the graph. The router journals the
+  choice, and the registry validates and stores the approved spec.
 - With `--route=decider`, the router asks the configured decision model. A
   valid choice below the configured confidence threshold selects Default
   Conversation. A failed request or unusable answer fails the turn.

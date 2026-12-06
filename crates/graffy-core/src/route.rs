@@ -275,11 +275,12 @@ impl RouterNode {
             }
         }
     }
-}
 
-#[async_trait::async_trait]
-impl NodeBehavior for RouterNode {
-    async fn execute(&self, ctx: &mut NodeCtx<'_>) -> Result<NodeExecutionResult, ExecError> {
+    /// Resolve the catalog choice before a frontend offers an explicit alternative.
+    pub async fn decision(
+        &self,
+        ctx: &mut NodeCtx<'_>,
+    ) -> Result<wire::GraphRoutingDecision, ExecError> {
         let mut decision = wire::GraphRoutingDecision {
             node_id: ctx.node.id.clone(),
             considered: self.candidates.iter().map(|c| c.graph_id.clone()).collect(),
@@ -291,11 +292,27 @@ impl NodeBehavior for RouterNode {
         };
         decision.chosen_graph_id = chosen.graph_id.clone();
         decision.chosen_graph_name = chosen.name.clone();
-        let mut out = NodeOutput::default();
-        out.guard_facts
-            .insert("routed_graph".to_owned(), chosen.graph_id.clone());
-        ctx.records.push(Event::GraphRouting(decision));
-        Ok(NodeExecutionResult::Continue(out))
+        Ok(decision)
+    }
+}
+
+/// Commit exactly the graph selected for this prompt to the journal and outgoing edge.
+pub fn record_decision(
+    ctx: &mut NodeCtx<'_>,
+    decision: wire::GraphRoutingDecision,
+) -> NodeExecutionResult {
+    let mut out = NodeOutput::default();
+    out.guard_facts
+        .insert("routed_graph".into(), decision.chosen_graph_id.clone());
+    ctx.records.push(Event::GraphRouting(decision));
+    NodeExecutionResult::Continue(out)
+}
+
+#[async_trait::async_trait]
+impl NodeBehavior for RouterNode {
+    async fn execute(&self, ctx: &mut NodeCtx<'_>) -> Result<NodeExecutionResult, ExecError> {
+        let decision = self.decision(ctx).await?;
+        Ok(record_decision(ctx, decision))
     }
 }
 

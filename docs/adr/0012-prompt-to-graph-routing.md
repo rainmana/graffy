@@ -21,7 +21,8 @@ the decider fields on the `graph_routing` event. One live three-message check
 against hosted Jev routed as expected; that is a wiring check, not an accuracy
 evaluation. A local Strands Decider server has **not** been run against it —
 only its published schema was read.
-**Not implemented:** graphify-on-the-fly.
+**Added 2026-12-05:** `graffy chat --route=graphify` lets the human choose to
+create a reusable local graph when no trigger phrase matches.
 
 ## Decisions (owner)
 
@@ -51,6 +52,20 @@ Zero matches, or matches on more than one graph, fall back to conversation.
 There is no score and no threshold, so there is nothing to tune or to
 misreport, and the explanation is exact: *"running Decision Framework because
 your message says 'pros and cons'"*.
+
+## Create a graph for an unmatched prompt (optional)
+
+In graphify mode, a unique phrase match still wins. With zero matches, both
+interactive frontends ask whether to store the full message as instructions
+and run it. The router journals the human choice and names the selected graph.
+Declining, a phrase conflict, or an unmatched message on a pipe selects the
+conversation floor. Cancelling the offer stops the turn.
+
+The existing auto-tier prompt importer supplies the graph. Its ID derives from
+the message digest, and the registry compiles the spec before saving it.
+Repeated approvals reuse identical TOML. An occupied ID with different contents
+fails the turn and preserves the registered graph. The generated graph has no
+trigger phrases. The routing explanation gives its ID for explicit reuse.
 
 ## Decision-model router (optional)
 
@@ -119,6 +134,5 @@ human correction and keeps its boundary role.
 
 ## Not in scope here
 
-Graphify-on-the-fly for prompts no graph covers, embeddings/vector matching,
-and turning mis-routes into Lessons (C4) remain later increments under issue
-#17.
+Embeddings/vector matching and turning mis-routes into Lessons (C4) remain
+later increments under issue #17.

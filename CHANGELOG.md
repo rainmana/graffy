@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `graffy chat --route=graphify` offers to turn an unmatched message into a
+  reusable graph. Accept in plain chat or the TUI to save the prompt as
+  instructions and run it. The router records the choice and graph ID (#17).
+
 - `graffy lessons` lists prompting advice from confirmed failure/repair pairs.
   The distiller records the two source events. Future turns receive the advice
   only when their graph ID and spec hash match (#3).
