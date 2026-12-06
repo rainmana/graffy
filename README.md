@@ -253,12 +253,13 @@ allowance, the run stops as budget-exhausted before contacting the provider.
 **Long conversations ([ADR-0014](docs/adr/0014-context-policy-stopgap.md)).** A
 continued turn (`chat`, or `run --session`) carries the session's visible history
 to the model. Before the turn starts, graffy measures the request plus that
-history in UTF-8 bytes. If it is over the limit, graffy sends the opening human
-turn and as many of the most recent turns as fit, and says so three ways: a
-`context policy:` warning to you, a `[context policy]` line to the model exactly
-where turns are missing, and the same line in the journal. If even the request
-and the opening turn cannot fit, the turn is not sent and no model is called.
-Nothing is summarized and nothing is dropped silently.
+history in UTF-8 bytes. Over the limit, Graffy keeps the opening human turn,
+every explicit correction, and as much recent history as fits. Each omitted
+span gets a `[context policy]` line in the model input and journal. You see a
+`context policy:` warning with the total omitted. If the request, protected
+turns and disclosures exceed the limit, Graffy stops before drafting.
+Use `/correct <text>` in chat or `run --session <ID> --correction` to record a
+correction that later turns must keep.
 
 The limit is `GRAFFY_CONTEXT_MAX_BYTES` when you set it (a positive whole number;
 choose it for the model you bound, because graffy does not know any model's
@@ -590,7 +591,7 @@ The project is intentionally pre-alpha. The main implementation boundaries are:
 - The database is a graph/run/journal/MCP registry today. Episodic FTS memory, vector retrieval, temporal knowledge graphs, and layered recall are not implemented yet.
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.
-- The context policy for long conversations is a stop-gap: it measures bytes, not tokens; it keeps the opening human turn and the most recent turns, so a constraint stated mid-conversation (including a `/correct`) can be left out, with a disclosure, once the session outgrows the limit; one limit applies to every tier; and nothing is compacted or summarized.
+- The context policy measures UTF-8 bytes and applies one limit across model tiers. Constraints in ordinary middle turns can be omitted with a disclosure. Explicit corrections are protected. IU-aware compaction is still open.
 - Bare `graffy` starts phrase-routed chat. An explicit `graffy chat` enables routing with `--route`. `graffy run` runs the graph you name.
 - The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. It has been used on macOS; Windows Terminal and WSL are unchecked.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.

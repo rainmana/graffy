@@ -13,12 +13,12 @@
 //!   review feedback are not part of the measure: they belong to the graph
 //!   and do not grow with the conversation;
 //! * over the limit, a **bounded selection** is made: the opening human turn
-//!   (where a conversation's standing constraints are usually set) plus as many
-//!   of the most recent turns as fit;
+//!   and every visible, explicitly marked human correction, then as many of
+//!   the most recent turns as fit;
 //! * the omission is **disclosed** in the selection itself, as a line the model
 //!   reads and the journal records, and to the human by the frontend;
-//! * when even the request plus the opening turn cannot fit, the turn
-//!   **stops** before any model is called.
+//! * if the required context and disclosures cannot fit, the target graph
+//!   **stops** before drafting.
 //!
 //! MCW: an undisclosed trim is Overcompression that neither party can see
 //! (Constraint Opacity). Disclosure does not restore the omitted turns; it
@@ -28,6 +28,7 @@
 //! infer from wording which turns hold constraints. An IU-aware compaction
 //! graph is the planned replacement (ROADMAP).
 
+use crate::boundary::{BoundaryRole, HistoryEntry};
 use crate::spec::GraphSpec;
 
 /// Actor label of the disclosure line placed where history was omitted.
@@ -141,7 +142,9 @@ pub struct Omission {
     pub total_turns: usize,
     /// Whether the opening human turn was kept (always, when there is one).
     pub kept_opening: bool,
-    /// How many of the most recent turns were kept.
+    /// Explicit human corrections kept (including an opening correction).
+    pub kept_corrections: usize,
+    /// Length of the uninterrupted recent window after the last omission.
     pub kept_recent: usize,
     pub limit: ContextLimit,
 }
@@ -149,11 +152,19 @@ pub struct Omission {
 impl Omission {
     /// The disclosure a frontend shows the human.
     pub fn notice(&self) -> String {
-        let kept = self.kept_recent + usize::from(self.kept_opening);
-        let which = match (self.kept_opening, self.kept_recent) {
-            (true, 0) => "only the opening human turn".to_owned(),
-            (true, n) => format!("the opening human turn and the {n} most recent"),
-            (false, n) => format!("the {n} most recent"),
+        let kept = self.total_turns - self.omitted_turns;
+        let which = if self.kept_corrections > 0 {
+            format!(
+                "including the opening human turn, with {} kept verbatim",
+                correction_count(self.kept_corrections)
+            )
+        } else {
+            match (self.kept_opening, self.kept_recent) {
+                (true, _) if kept == 1 => "only the opening human turn".to_owned(),
+                (true, n) if kept != n + 1 => "including the opening human turn".to_owned(),
+                (true, n) => format!("the opening human turn and the {n} most recent"),
+                (false, n) => format!("the {n} most recent"),
+            }
         };
         format!(
             "context policy: the model was sent {kept} of {} earlier turns ({which}); {} turn(s) ({} bytes) were left out to fit {} bytes ({}). The model was told turns are missing. Restate anything from them that still applies, or start a new chat.",
@@ -166,23 +177,30 @@ impl Omission {
     }
 }
 
+fn correction_count(n: usize) -> String {
+    if n == 1 {
+        "1 explicit correction".to_owned()
+    } else {
+        format!("{n} explicit corrections")
+    }
+}
+
 /// The history a turn will actually carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     /// Entries to hydrate, in order. When turns were omitted, a
     /// [`POLICY_ACTOR`] line stands exactly where they were.
-    pub history: Vec<(String, String)>,
+    pub history: Vec<HistoryEntry>,
     /// `None` when the whole history fit and nothing was left out.
     pub omission: Option<Omission>,
     /// UTF-8 bytes of the request assembled with the selected history.
     pub measured_bytes: u64,
 }
 
-/// The turn cannot be sent within the limit without dropping the request or
-/// the opening human turn — so it is not sent at all.
+/// The request, pinned history and disclosures cannot fit together.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "context policy: turn not sent. {what} come to {needed_bytes} bytes, over the {} bytes allowed ({}). No model was called and nothing was dropped silently. Shorten the request, start a new chat, or raise the limit (GRAFFY_CONTEXT_MAX_BYTES, or the graph's token budget).",
+    "context policy: turn not sent. {what} come to {needed_bytes} bytes, over the {} bytes allowed ({}). No model was called for the target graph. Shorten the request, start a new chat, or raise the limit (GRAFFY_CONTEXT_MAX_BYTES, or the graph's token budget).",
     .limit.max_bytes,
     .limit.describe()
 )]
@@ -199,16 +217,36 @@ fn marker(omitted_turns: usize, omitted_bytes: u64, max_bytes: u64) -> String {
     )
 }
 
+/// One consecutive gap between pinned turns. Replacing a short gap with a
+/// longer disclosure would waste space, so only gaps with positive savings
+/// are ever omitted.
+#[derive(Clone)]
+struct Gap {
+    range: std::ops::Range<usize>,
+    bytes: u64,
+}
+
+impl Gap {
+    fn marker(&self, limit: &ContextLimit) -> String {
+        marker(self.range.len(), self.bytes, limit.max_bytes)
+    }
+
+    fn savings(&self, limit: &ContextLimit) -> u64 {
+        self.bytes
+            .saturating_sub(entry_bytes(POLICY_ACTOR, &self.marker(limit)))
+    }
+}
+
 /// Choose the history a continued turn carries.
 ///
 /// A history that fits is returned whole. Otherwise the opening human turn is
-/// kept, then the most recent turns that fit, newest first, stopping at the
-/// first that does not fit so the recent window has no hidden gaps. A session
+/// kept along with every explicit correction, then the newest turns that fit.
+/// The recent window ends at the first turn that does not fit. A session
 /// with no history is returned untouched: an oversized single request is the
 /// token budget's business, which already fails loudly.
 pub fn select(
     prompt: &str,
-    history: Vec<(String, String)>,
+    history: Vec<HistoryEntry>,
     limit: &ContextLimit,
 ) -> Result<Selection, ContextOverflow> {
     let prompt_bytes = prompt.len() as u64;
@@ -220,7 +258,8 @@ pub fn select(
         });
     }
     let total_turns = history.len();
-    let history_bytes: u64 = history.iter().map(|(a, c)| entry_bytes(a, c)).sum();
+    let bytes = |e: &HistoryEntry| entry_bytes(e.actor, &e.content);
+    let history_bytes: u64 = history.iter().map(bytes).sum();
     let fixed_bytes = prompt_bytes + FRAMING_BYTES;
     if fixed_bytes + history_bytes <= limit.max_bytes {
         return Ok(Selection {
@@ -230,64 +269,91 @@ pub fn select(
         });
     }
 
-    let opening = history.iter().position(|(actor, _)| actor == HUMAN_ACTOR);
-    let opening_bytes = opening.map_or(0, |ix| entry_bytes(&history[ix].0, &history[ix].1));
-    let mut omitted_turns = total_turns - usize::from(opening.is_some());
-    let mut omitted_bytes = history_bytes - opening_bytes;
-    let notice_bytes =
-        |turns, bytes| entry_bytes(POLICY_ACTOR, &marker(turns, bytes, limit.max_bytes));
-    let opening_notice_bytes = notice_bytes(omitted_turns, omitted_bytes);
-    let required = fixed_bytes + opening_bytes + opening_notice_bytes;
-    if required > limit.max_bytes {
+    let opening = history.iter().position(|e| e.actor == HUMAN_ACTOR);
+    let corrections = history.iter().filter(|e| e.is_correction()).count();
+    let pins = history
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| Some(*i) == opening || e.is_correction())
+        .map(|(i, _)| i);
+
+    // Start with the smallest faithful rendering. Keep each pin verbatim,
+    // with one disclosure per missing span, in its original position.
+    let mut gaps = Vec::new();
+    let mut measured_bytes = fixed_bytes + history_bytes;
+    let mut start = 0;
+    for end in pins.chain(std::iter::once(total_turns)) {
+        if start < end {
+            let gap = Gap {
+                range: start..end,
+                bytes: history[start..end].iter().map(bytes).sum(),
+            };
+            let savings = gap.savings(limit);
+            if savings > 0 {
+                measured_bytes -= savings;
+                gaps.push(gap);
+            }
+        }
+        start = end + 1;
+    }
+    if measured_bytes > limit.max_bytes {
+        let mut what = format!("The request ({prompt_bytes} bytes)");
+        if opening.is_some() {
+            what.push_str(", the opening human turn");
+        }
+        if corrections > 0 {
+            what.push_str(&format!(", {}", correction_count(corrections)));
+        }
+        what.push_str(" and the minimum space for remaining history or its omission notices");
         return Err(ContextOverflow {
-            what: match opening {
-                Some(_) => format!(
-                    "The request ({prompt_bytes} bytes), the opening human turn ({opening_bytes} bytes) and the notice of omitted turns"
-                ),
-                None => {
-                    format!("The request ({prompt_bytes} bytes) and the notice of omitted turns")
-                }
-            },
-            needed_bytes: required,
+            what,
+            needed_bytes: measured_bytes,
             limit: limit.clone(),
         });
     }
 
-    let first_candidate = opening.map_or(0, |ix| ix + 1);
-    for (actor, content) in history[first_candidate..].iter().rev() {
-        let remaining = omitted_bytes - entry_bytes(actor, content);
-        let with_candidate = fixed_bytes + (history_bytes - remaining);
-        // The notice can only shrink as we keep more turns. Near the limit,
-        // measure its actual counts before dropping an entry that could fit.
-        if with_candidate + opening_notice_bytes > limit.max_bytes
-            && with_candidate + notice_bytes(omitted_turns - 1, remaining) > limit.max_bytes
-        {
+    // Restore the newest history first. Recompute the exact notice as the
+    // gap shrinks (e.g. ten omitted turns becoming nine saves a digit).
+    while let Some(gap) = gaps.last_mut() {
+        let with_whole_gap = measured_bytes + gap.savings(limit);
+        if with_whole_gap <= limit.max_bytes {
+            measured_bytes = with_whole_gap;
+            gaps.pop();
+            continue;
+        }
+        let mut shorter = gap.clone();
+        shorter.range.end -= 1;
+        shorter.bytes -= bytes(&history[shorter.range.end]);
+        let with_newest = with_whole_gap - shorter.savings(limit);
+        if with_newest > limit.max_bytes {
             break;
         }
-        omitted_turns -= 1;
-        omitted_bytes = remaining;
+        *gap = shorter;
+        measured_bytes = with_newest;
     }
 
-    let tail_start = omitted_turns + usize::from(opening.is_some());
-    let kept_recent = total_turns - tail_start;
-    let notice = (
-        POLICY_ACTOR.to_owned(),
-        marker(omitted_turns, omitted_bytes, limit.max_bytes),
-    );
-    let measured_bytes =
-        fixed_bytes + (history_bytes - omitted_bytes) + entry_bytes(&notice.0, &notice.1);
-
-    let mut selected = Vec::with_capacity(kept_recent + 2);
-    let mut entries = history.into_iter().enumerate();
-    if let Some(ix) = opening {
-        selected.extend(entries.by_ref().nth(ix).map(|(_, entry)| entry));
+    let omitted_turns = gaps.iter().map(|g| g.range.len()).sum();
+    let omitted_bytes = gaps.iter().map(|g| g.bytes).sum();
+    let kept_recent = total_turns
+        - gaps
+            .last()
+            .expect("full history exceeded the limit")
+            .range
+            .end;
+    let mut entries = history.into_iter();
+    let mut selected = Vec::new();
+    let mut position = 0;
+    for gap in gaps {
+        selected.extend(entries.by_ref().take(gap.range.start - position));
+        entries.by_ref().nth(gap.range.len() - 1);
+        selected.push(HistoryEntry {
+            actor: POLICY_ACTOR,
+            role: BoundaryRole::Unknown,
+            content: gap.marker(limit),
+        });
+        position = gap.range.end;
     }
-    selected.push(notice);
-    selected.extend(
-        entries
-            .filter(|(ix, _)| *ix >= tail_start)
-            .map(|(_, entry)| entry),
-    );
+    selected.extend(entries);
     Ok(Selection {
         history: selected,
         omission: Some(Omission {
@@ -295,6 +361,7 @@ pub fn select(
             omitted_bytes,
             total_turns,
             kept_opening: opening.is_some(),
+            kept_corrections: corrections,
             kept_recent,
             limit: limit.clone(),
         }),
@@ -308,31 +375,42 @@ mod tests {
 
     const CONSTRAINT: &str = "Standing rule: every answer must be in metric units.";
 
+    fn entry(actor: &'static str, content: impl Into<String>) -> HistoryEntry {
+        HistoryEntry {
+            actor,
+            content: content.into(),
+            role: BoundaryRole::Unknown,
+        }
+    }
+
     /// A session that opens with a constraint and then runs for `exchanges`
     /// more human/ai exchanges of filler.
-    fn long_session(exchanges: usize) -> Vec<(String, String)> {
+    fn long_session(exchanges: usize) -> Vec<HistoryEntry> {
         let mut history = vec![
-            ("human".to_owned(), CONSTRAINT.to_owned()),
-            ("ai".to_owned(), "Understood: metric only.".to_owned()),
+            entry("human", CONSTRAINT.to_owned()),
+            entry("ai", "Understood: metric only.".to_owned()),
         ];
         for n in 0..exchanges {
-            history.push((
-                "human".to_owned(),
-                format!("question {n} {}", "q".repeat(80)),
-            ));
-            history.push(("ai".to_owned(), format!("answer {n} {}", "a".repeat(160))));
+            history.push(entry("human", format!("question {n} {}", "q".repeat(80))));
+            history.push(entry("ai", format!("answer {n} {}", "a".repeat(160))));
         }
         history
     }
 
     /// Size of the prompt a model node would really build from this history.
-    fn rendered_bytes(prompt: &str, history: &[(String, String)]) -> u64 {
-        let lines: Vec<String> = history.iter().map(|(a, c)| history_line(a, c)).collect();
+    fn rendered_bytes(prompt: &str, history: &[HistoryEntry]) -> u64 {
+        let lines: Vec<String> = history
+            .iter()
+            .map(|e| history_line(e.actor, &e.content))
+            .collect();
         assemble(prompt, &lines).len() as u64
     }
 
-    fn history_bytes(history: &[(String, String)]) -> u64 {
-        history.iter().map(|(a, c)| entry_bytes(a, c)).sum()
+    fn history_bytes(history: &[HistoryEntry]) -> u64 {
+        history
+            .iter()
+            .map(|e| entry_bytes(e.actor, &e.content))
+            .sum()
     }
 
     #[test]
@@ -372,7 +450,7 @@ mod tests {
         assert_eq!(
             omission.omitted_bytes,
             history_bytes(&history) - history_bytes(&selection.history)
-                + entry_bytes(POLICY_ACTOR, &selection.history[1].1),
+                + entry_bytes(POLICY_ACTOR, &selection.history[1].content),
             "omitted bytes are exact"
         );
         // The most recent turns survive, in their original order.
@@ -387,11 +465,11 @@ mod tests {
 
         assert_eq!(
             selection.history[0],
-            ("human".to_owned(), CONSTRAINT.to_owned()),
+            entry("human", CONSTRAINT.to_owned()),
             "the opening human turn is never trimmed"
         );
-        let (actor, text) = &selection.history[1];
-        assert_eq!(actor, POLICY_ACTOR);
+        let text = &selection.history[1].content;
+        assert_eq!(selection.history[1].actor, POLICY_ACTOR);
         let omission = selection.omission.unwrap();
         assert!(
             text.contains(&format!("{} earlier turn(s)", omission.omitted_turns)),
@@ -404,15 +482,15 @@ mod tests {
     #[test]
     fn an_exact_fit_uses_the_actual_omission_counts() {
         let limit = ContextLimit::explicit(512);
-        let opening = ("human".to_owned(), "Keep the units metric".to_owned());
-        let omitted = vec![("ai".to_owned(), "é".repeat(200)); 9];
-        let notice = (
-            POLICY_ACTOR.to_owned(),
+        let opening = entry("human", "Keep the units metric".to_owned());
+        let omitted = vec![entry("ai", "é".repeat(200)); 9];
+        let notice = entry(
+            POLICY_ACTOR,
             marker(omitted.len(), history_bytes(&omitted), limit.max_bytes),
         );
         // Keeping the opening turn, or keeping one more recent turn, changes
         // the count printed on the notice from two digits to one.
-        for recent in [None, Some(("human".to_owned(), "Newest turn".to_owned()))] {
+        for recent in [None, Some(entry("human", "Newest turn".to_owned()))] {
             let mut history = vec![opening.clone()];
             history.extend(omitted.clone());
             history.extend(recent.clone());
@@ -423,6 +501,49 @@ mod tests {
             assert_eq!(selected.history, expected);
             assert_eq!(selected.measured_bytes, limit.max_bytes);
         }
+    }
+
+    #[test]
+    fn corrections_and_gap_markers_stay_in_order_at_the_exact_byte_limit() {
+        let correction = |text| HistoryEntry {
+            role: BoundaryRole::Correction,
+            ..entry("human", text)
+        };
+        let first = correction("Opening correction");
+        let second = correction("Keep café in the title");
+        let third = correction("Use metric units");
+        let omitted = entry("human", "I correct myself ".repeat(100));
+        let small = entry("ai", "OK");
+        let last = entry("ai", "Latest reply");
+        let history = vec![
+            first.clone(),
+            omitted.clone(),
+            second.clone(),
+            small.clone(),
+            third.clone(),
+            omitted.clone(),
+            last.clone(),
+        ];
+        let limit = ContextLimit::explicit(1_024);
+        let notice = entry(
+            POLICY_ACTOR,
+            marker(
+                1,
+                entry_bytes(omitted.actor, &omitted.content),
+                limit.max_bytes,
+            ),
+        );
+        let expected = vec![first, notice.clone(), second, small, third, notice, last];
+        let prompt = "x".repeat((limit.max_bytes - rendered_bytes("", &expected)) as usize);
+        let selected = select(&prompt, history, &limit).unwrap();
+        assert_eq!(selected.history, expected);
+        assert_eq!(selected.measured_bytes, limit.max_bytes);
+        let omission = selected.omission.unwrap();
+        assert_eq!((omission.kept_corrections, omission.omitted_turns), (3, 2));
+        assert_eq!(
+            omission.omitted_bytes,
+            2 * entry_bytes(omitted.actor, &omitted.content)
+        );
     }
 
     #[test]
@@ -441,8 +562,8 @@ mod tests {
     #[test]
     fn when_no_recent_turn_fits_the_opening_turn_alone_is_kept_and_said_so() {
         let mut history = long_session(0);
-        history.push(("human".to_owned(), "h".repeat(5_000)));
-        history.push(("ai".to_owned(), "a".repeat(5_000)));
+        history.push(entry("human", "h".repeat(5_000)));
+        history.push(entry("ai", "a".repeat(5_000)));
         let selection = select("next", history, &ContextLimit::explicit(1_000)).unwrap();
         let omission = selection.omission.unwrap();
         assert_eq!((omission.kept_recent, omission.omitted_turns), (0, 3));

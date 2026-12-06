@@ -216,7 +216,7 @@ critical path.
   a prerequisite for chat.
 - Context policy (ADR-0014, stop-gap for #30): `turn::TurnHistory::select` is the
   only way history reaches a turn. Over the byte limit it keeps the opening human
-  turn plus the newest turns and discloses the gap to the human, the model and
+  turn, every explicit correction, and recent turns. It discloses omissions to the human, the model and
   the journal; if that cannot fit it refuses the turn. Never trim history
   anywhere else, and never without the disclosure. Compaction is still open.
 - After chat: native Windows x64 CI/release builds are a low-priority portability

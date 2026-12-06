@@ -1343,11 +1343,11 @@ pub struct RunInput {
     /// Kind of run; Unspecified resolves to InitialAttempt or
     /// AutomaticRetry (when feedback / retry_of is present).
     pub run_kind: i32,
-    /// Prior VISIBLE boundary conversation (actor label, verbatim content),
+    /// Prior VISIBLE boundary conversation with its recorded roles,
     /// hydrated when continuing a session so the ACW actually carries the
     /// exchange history. Journaled as role="boundary-history" IUs — never
     /// as new boundary turns.
-    pub prior_boundary: Vec<(String, String)>,
+    pub prior_boundary: Vec<crate::boundary::HistoryEntry>,
     /// Graph-revision-specific guidance with its distillation event reference.
     pub lessons: Vec<LessonHint>,
     /// C2: repair context from a prior attempt in the same session. Empty
@@ -1556,11 +1556,18 @@ impl Executor {
         // conversation into this run's ACW context. History IUs never carry
         // boundary roles ("prompt"/"response") so the boundary projection
         // does not double-count them as new turns.
-        for (actor, content) in &input.prior_boundary {
+        for entry in &input.prior_boundary {
+            let mut attributes = HashMap::from([
+                ("role".to_owned(), "boundary-history".to_owned()),
+                ("actor".to_owned(), entry.actor.to_owned()),
+            ]);
+            if entry.is_correction() {
+                attributes.insert("source_boundary_role".to_owned(), "correction".to_owned());
+            }
             let iu = mcw::InformationUnit {
                 id: IuId::generate().to_string(),
                 kind: mcw::IuKind::Other as i32,
-                payload_text: content.clone(),
+                payload_text: entry.content.clone(),
                 created_at: Some(now_ts()),
                 source: Some(mcw::ActorRef {
                     id: spec.graph.id.clone(),
@@ -1569,10 +1576,7 @@ impl Executor {
                 }),
                 session_id: session_id.clone(),
                 run_id: run_id.clone(),
-                attributes: HashMap::from([
-                    ("role".to_owned(), "boundary-history".to_owned()),
-                    ("actor".to_owned(), actor.clone()),
-                ]),
+                attributes,
                 ..Default::default()
             };
             journal.append(Event::IuRecorded(iu.clone()))?;
