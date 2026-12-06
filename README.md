@@ -141,8 +141,9 @@ During a model call, chat and run show the step, elapsed seconds, and the number
 ```console
 $ graffy chat --route              # deterministic trigger phrases
 $ graffy chat --route=decider      # a decision model chooses
+$ graffy chat --route=embeddings   # match the meaning of the message
 $ graffy chat --route=graphify     # offer to save an unmatched message as a graph
-$ graffy chat --tui --route        # all three modes work in the TUI
+$ graffy chat --tui --route        # all routing modes work in the TUI
 ```
 
 A graph is eligible only if its spec opts in:
@@ -161,6 +162,17 @@ Graphs without `route_on` — including everything graffy generates — are neve
 **`--route` (phrases).** A graph matches when the message contains one of its `route_on` phrases as whole words, ignoring case. Exactly one matching graph is selected. No match, or matches on more than one graph, runs plain conversation. There is no score and no threshold.
 
 **`--route=graphify` (save a prompt).** Phrase matching works as above. If nothing matches, Graffy asks whether to save the full message as graph instructions and run it now. Accept to get a local graph you can reuse with `graffy chat --graph <ID>`. The graph uses the same draft and review steps as a prompt imported with `graffy graphify --prompt`. Sending the same message and accepting again reuses the same graph. Declining, ambiguous matches, and unmatched piped input all use plain conversation. Start a message with `/chat` to skip the router for that turn.
+
+**`--route=embeddings` (match by meaning).** Each routed message and the eligible graphs’ names, descriptions, tags, trigger phrases, and routing criteria go to your configured embeddings endpoint in one request. Graffy runs the single closest graph if its cosine similarity meets your cutoff. A tie or a score below the cutoff runs plain conversation. An unavailable endpoint or invalid response fails that turn. Use `/chat <message>` to skip the routing request.
+
+| Setting | Value |
+| --- | --- |
+| `GRAFFY_EMBEDDING_URL` | Full OpenAI-compatible embeddings URL, including its path. HTTPS is required except on loopback. |
+| `GRAFFY_EMBEDDING_MODEL` | Embedding model served at that URL. |
+| `GRAFFY_ROUTER_MIN_SIMILARITY` | Minimum cosine similarity from −1 to 1. Choose a cutoff using examples from your catalog. |
+| `GRAFFY_EMBEDDING_API_KEY` | Optional bearer token for that endpoint. |
+
+The startup message identifies the endpoint before routing. The journal records the actual model, its reported input tokens, and the score for each candidate. `--offline` uses deterministic replies for drafting and review. Selecting embedding routing still sends the routing request.
 
 **`--route=decider` (decision model).** A small decision model is asked which opted-in graph fits, using each graph's `route_when` sentence (or its description). The adapter speaks the `POST /v1/systemone` shape used by TypeSafe's hosted Jev and by a self-hosted [Strands Decider](https://github.com/strands-labs/strands-decider) server. Nothing is defaulted:
 
@@ -275,7 +287,7 @@ Global option: `-v` enables debug logs and `-vv` enables trace logs. Without it,
 | `graffy init` | Creates the graffy home, run directory, database, and built-in graph records | — |
 | `graffy doctor` | Shows version, data paths, store counts, tier bindings, and credential presence | — |
 | `graffy run <SPEC> --prompt <TEXT>` | Runs a TOML path or registered graph ID | `--offline`, `--tui`, `--journal <PATH>`, `--retry <N|auto>`, `--session <ID>`, `--correction` |
-| `graffy chat` | Conversation where every message runs as a graph turn | `--tui`, `--route[=phrases|decider|graphify]`, `--graph <ID|PATH>`, `--session <ID>`, `--retry <N|auto>`, `--offline` |
+| `graffy chat` | Conversation where every message runs as a graph turn | `--tui`, `--route[=phrases|decider|graphify|embeddings]`, `--graph <ID|PATH>`, `--session <ID>`, `--retry <N|auto>`, `--offline` |
 | `graffy replay <JOURNAL>` | Folds a journal into a run summary | `--events`, `--tui` |
 | `graffy runs` | Lists indexed runs | `--limit <N>`; default `10` |
 | `graffy metrics` | Folds journals into per-run and aggregate MCW/runtime metrics | `--dir <PATH>`, `--json` |

@@ -54,42 +54,8 @@ impl HttpDecider {
         key: Option<String>,
         timeout: Option<Duration>,
     ) -> Result<Self, DeciderError> {
-        // Parse, never split by hand: `http://localhost:pw@example.com` has
-        // the host example.com, and must not pass for this machine.
-        let invalid = |why: &str| DeciderError(format!("decider URL '{base_url}' {why}"));
-        let mut url = reqwest::Url::parse(base_url.trim())
-            .map_err(|err| invalid(&format!("is not a valid URL: {err}")))?;
-        let host = url
-            .host_str()
-            .filter(|host| !host.is_empty())
-            .ok_or_else(|| invalid("has no host"))?
-            .to_owned();
-        if !url.username().is_empty() || url.password().is_some() {
-            // Do not echo the URL: it holds a credential.
-            return Err(DeciderError(
-                "decider URL must not contain a username or password; use GRAFFY_DECIDER_API_KEY"
-                    .into(),
-            ));
-        }
-        if url.query().is_some() || url.fragment().is_some() {
-            return Err(invalid("must not contain a query or fragment"));
-        }
-        let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
-        match url.scheme() {
-            "https" => {}
-            // Prompts (and a key) must not cross a network in clear text.
-            "http" if local => {}
-            "http" => {
-                return Err(invalid(
-                    "uses plain http:// for a non-local host; use https://",
-                ));
-            }
-            _ => return Err(invalid("must start with https:// or http://")),
-        }
-        let endpoint = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host,
-        };
+        let (mut url, endpoint) = crate::routing_url(base_url, "decider", "GRAFFY_DECIDER_API_KEY")
+            .map_err(DeciderError)?;
         let path = format!("{}/v1/systemone", url.path().trim_end_matches('/'));
         url.set_path(&path);
         let mut builder = reqwest::Client::builder();

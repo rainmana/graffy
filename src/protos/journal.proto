@@ -174,6 +174,7 @@ message GraphRoutingDecision {
   string node_id = 1;
   // "phrases" uses trigger phrases, "decider" uses a decision model, and
   // "graphify" records a human choosing to create and run a graph.
+  // "embeddings" compares prompt and catalog vectors.
   string router = 2;
   string chosen_graph_id = 3;
   string chosen_graph_name = 4;
@@ -197,6 +198,9 @@ message GraphRoutingDecision {
   optional double min_confidence = 13;
   // Where the prompt was sent to be decided (host[:port]).
   string decided_at_endpoint = 14;
+  // Embedding routing only. Measured cosine similarity keyed by graph ID.
+  map<string, double> cosine_similarities = 15;
+  optional double min_similarity = 16;
 }
 
 // ---------------------------------------------------------------------------

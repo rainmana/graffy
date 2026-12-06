@@ -25,6 +25,39 @@
 //! wrapped into Information Units by the node behaviors in graffy-core.
 
 pub mod decider;
+pub mod embeddings;
+
+/// Validate the URL before sending routing inputs, and disclose only its authority.
+fn routing_url(raw: &str, label: &str, key_var: &str) -> Result<(reqwest::Url, String), String> {
+    let url =
+        reqwest::Url::parse(raw.trim()).map_err(|err| format!("{label} URL is invalid: {err}"))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| format!("{label} URL has no host"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!(
+            "{label} URL must not contain a username or password; use {key_var}"
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(format!("{label} URL must not contain a query or fragment"));
+    }
+    match url.scheme() {
+        "https" => {}
+        "http" if matches!(host, "localhost" | "127.0.0.1" | "[::1]") => {}
+        "http" => {
+            return Err(format!(
+                "{label} URL uses plain http:// for a non-local host; use https://"
+            ));
+        }
+        _ => return Err(format!("{label} URL must start with https:// or http://")),
+    }
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    Ok((url, authority))
+}
 
 use std::collections::HashMap;
 use std::time::Instant;

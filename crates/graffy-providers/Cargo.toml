@@ -9,6 +9,8 @@ authors.workspace = true
 
 [dependencies]
 graffy-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 rig-core.workspace = true

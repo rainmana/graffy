@@ -205,8 +205,9 @@ critical path.
   defaults by design — endpoint, model and `GRAFFY_ROUTER_MIN_CONFIDENCE` are
   all the human's to set — and it fails loudly rather than degrade. With
   `--route=graphify`, a human can save an unmatched message as a graph and run
-  it. Generated graphs stay explicit-only. Embeddings and mis-routes as Lessons
-  remain open under issue #17. The TUI chat has been exercised in a
+  it. Generated graphs stay explicit-only. `--route=embeddings` compares the
+  prompt with opted-in graph metadata and journals each cosine similarity.
+  Learning from misroutes remains open under issue #17. The TUI chat has been exercised in a
   pseudo-terminal and by render tests, not yet by a human on real terminals.
   Desktop/web is tabled indefinitely. The optional graph inspection view is not
   a prerequisite for chat.

@@ -33,6 +33,10 @@ impl Sandbox {
             // The decider is configured only by what a test passes in.
             .env_remove("GRAFFY_DECIDER_URL")
             .env_remove("GRAFFY_DECIDER_MODEL")
+            .env_remove("GRAFFY_EMBEDDING_URL")
+            .env_remove("GRAFFY_EMBEDDING_MODEL")
+            .env_remove("GRAFFY_EMBEDDING_API_KEY")
+            .env_remove("GRAFFY_ROUTER_MIN_SIMILARITY")
             .env_remove("GRAFFY_DECIDER_TIMEOUT_SECS")
             .env_remove("GRAFFY_DECIDER_API_KEY")
             .env_remove("GRAFFY_ROUTER_MIN_CONFIDENCE")
@@ -693,6 +697,14 @@ fn piped_graphify_messages_cannot_approve_graph_creation() {
 /// A local stand-in for a decision-model server: answers every
 /// `POST /v1/systemone` with the same choice. Returns its base URL.
 fn decider_fixture(choice: &'static str, confidence: f64, body_delay: Duration) -> String {
+    http_fixture(body_delay, move |_| {
+        format!(
+            r#"{{"model":"fixture-decider-1","answers":{{"route":{{"type":"choice","choice":"{choice}","confidence":{confidence},"probabilities":{{"{choice}":{confidence}}}}}}},"usage":{{"input_tokens":50,"output_tokens":1}}}}"#
+        )
+    })
+}
+
+fn http_fixture(body_delay: Duration, reply: impl Fn(&[u8]) -> String + Send + 'static) -> String {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -720,9 +732,7 @@ fn decider_fixture(choice: &'static str, confidence: f64, body_delay: Duration) 
                     break;
                 }
             }
-            let body = format!(
-                r#"{{"model":"fixture-decider-1","answers":{{"route":{{"type":"choice","choice":"{choice}","confidence":{confidence},"probabilities":{{"{choice}":{confidence}}}}}}},"usage":{{"input_tokens":50,"output_tokens":1}}}}"#
-            );
+            let body = reply(&request);
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -734,6 +744,127 @@ fn decider_fixture(choice: &'static str, confidence: f64, body_delay: Duration) 
         }
     });
     url
+}
+
+#[test]
+fn embedding_routing_matches_meaning_and_journals_measured_similarity() {
+    const DECISION: &str = "graffy.builtin.reasoning.decision-framework";
+    let url = http_fixture(Duration::ZERO, |request| {
+        let request = std::str::from_utf8(request).unwrap();
+        let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("POST /v1/embeddings "));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-key")
+        );
+        let json: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(json["model"], "routing-fixture");
+        assert_eq!(json["encoding_format"], "float");
+        let texts = json["input"].as_array().unwrap();
+        assert_eq!(texts.len(), 3, "only two registered graphs opted in");
+        let vectors: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, text)| {
+                let vector = match text.as_str().unwrap() {
+                    "Which lease fits my family?" => vec![1.0, 0.0],
+                    "Fold laundry" => vec![-1.0, 0.0],
+                    "Both fit equally" => vec![1.0, 1.0],
+                    "Malformed vector" => vec![1.0],
+                    profile if profile.starts_with("Decision Framework\n") => {
+                        assert!(
+                            profile.contains("Options, criteria")
+                                && profile.contains("clear-thought")
+                                && profile.contains("pros and cons")
+                        );
+                        vec![1.0, 0.0]
+                    }
+                    profile if profile.starts_with("Sequential Thinking\n") => vec![0.0, 1.0],
+                    _ => panic!("unexpected input in embedding request"),
+                };
+                serde_json::json!({"index": index, "embedding": vector})
+            })
+            .collect();
+        serde_json::json!({"model": "actual-embedding-model", "data": vectors, "usage": {"prompt_tokens": 42}}).to_string()
+    });
+    let endpoint = format!("{url}/v1/embeddings");
+    let env = [
+        ("GRAFFY_EMBEDDING_URL", endpoint.as_str()),
+        ("GRAFFY_EMBEDDING_MODEL", "routing-fixture"),
+        ("GRAFFY_ROUTER_MIN_SIMILARITY", "0.5"),
+        ("GRAFFY_EMBEDDING_API_KEY", "test-key"),
+    ];
+    let h = Sandbox::new();
+    let o = h.chat_env(
+        &["--route=embeddings"],
+        "Which lease fits my family?\nFold laundry\nBoth fit equally\n/chat private message\n",
+        &env,
+    );
+    assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
+    assert!(out(&o).contains(&format!(
+        "sent to {} for embedding",
+        url.trim_start_matches("http://")
+    )));
+    assert!(out(&o).contains(" --route=embeddings"));
+    let runs = h.runs();
+    let (routes, turns): (Vec<_>, Vec<_>) = runs
+        .iter()
+        .partition(|(m, _)| m.run_kind == wire::RunKind::Routing as i32);
+    assert_eq!((routes.len(), turns.len()), (3, 4));
+    for (route, turn) in routes.iter().zip(&turns) {
+        let decision = graffy_core::route::decision_from(&route.1).unwrap();
+        assert_eq!(decision.router, "embeddings");
+        assert_eq!(decision.min_similarity, Some(0.5));
+        assert!(decision.confidence.is_none() && decision.probabilities.is_empty());
+        assert_eq!(decision.decided_by_model, "actual-embedding-model");
+        assert_eq!(decision.cosine_similarities.len(), 2);
+        assert_eq!(
+            decision.decided_at_endpoint,
+            url.trim_start_matches("http://")
+        );
+        assert_eq!(turn.0.graph_id, decision.chosen_graph_id);
+        assert_eq!(turn.0.routed_by_run_id, route.0.run_id);
+        assert!(route.1.iter().any(|e| matches!(&e.event, Some(Event::ModelCall(m)) if m.purpose == "route" && m.input_tokens == 42 && m.request_sha256.len()==64)));
+    }
+    let first = graffy_core::route::decision_from(&routes[0].1).unwrap();
+    assert_eq!(first.cosine_similarities[DECISION], 1.0);
+    assert_eq!(first.chosen_graph_id, DECISION);
+    assert_eq!(turns[1].0.graph_id, "graffy.builtin.conversation");
+    assert_eq!(turns[2].0.graph_id, "graffy.builtin.conversation");
+    assert!(out(&o).contains("below your minimum") && out(&o).contains("tied for closest"));
+    assert!(turns[3].0.routed_by_run_id.is_empty());
+    let bad = Sandbox::new();
+    let o = bad.chat_env(&["--route=embeddings"], "Malformed vector\n", &env);
+    assert!(!o.status.success());
+    let runs = bad.runs();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].1.iter().any(|e| matches!(&e.event, Some(Event::RunFinished(r)) if r.status == wire::RunStatus::Failed as i32)));
+    assert!(graffy_core::route::decision_from(&runs[0].1).is_none());
+}
+
+#[test]
+fn embedding_routing_requires_an_explicit_endpoint_model_and_cutoff() {
+    let h = Sandbox::new();
+    let url = ("GRAFFY_EMBEDDING_URL", "https://example.com/v1/embeddings");
+    let model = ("GRAFFY_EMBEDDING_MODEL", "sample");
+    for (env, missing) in [
+        (vec![], "GRAFFY_EMBEDDING_URL"),
+        (vec![url], "GRAFFY_EMBEDDING_MODEL"),
+        (vec![url, model], "GRAFFY_ROUTER_MIN_SIMILARITY"),
+        (
+            vec![url, model, ("GRAFFY_ROUTER_MIN_SIMILARITY", "NaN")],
+            "GRAFFY_ROUTER_MIN_SIMILARITY",
+        ),
+    ] {
+        let o = h.chat_env(&["--route=embeddings"], "", &env);
+        assert!(
+            !o.status.success() && err(&o).contains(missing),
+            "{}",
+            err(&o)
+        );
+    }
 }
 
 #[test]

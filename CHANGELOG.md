@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `graffy chat --route=embeddings` matches a message to an opted-in graph
+  by meaning. The router records each cosine similarity and uses ordinary
+  conversation for ties and scores below the configured cutoff (#17).
+
 - `graffy chat --route=graphify` offers to turn an unmatched message into a
   reusable graph. Accept in plain chat or the TUI to save the prompt as
   instructions and run it. The router records the choice and graph ID (#17).
