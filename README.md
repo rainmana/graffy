@@ -202,7 +202,7 @@ The startup message identifies the endpoint before routing. The journal records 
 - An unreachable decider, or an unusable answer, fails the turn. It never falls back to phrases.
 - Plain `http://` is accepted only for `localhost`, `127.0.0.1`, and `[::1]`.
 
-Hosted Jev has been exercised end to end. A local Strands Decider server has not yet been run against the adapter; only its published schema was checked. [docs/decider.md](docs/decider.md) is the step-by-step setup for both, and `graffy doctor` reports whether the settings are usable without contacting the endpoint.
+Graffy has routed chat turns through hosted Jev and a local Strands Decider server. The local check used the 2B Strands model on CPU with offline drafting and review. `graffy doctor` checks the settings without contacting the endpoint. [Setup and repeatable Strands test](docs/decider.md)
 
 In all modes, a confirmed routing correction for the exact prompt takes precedence. The router is its own journaled run of `graffy.builtin.router`. It is never a conversation turn: it is excluded from session history and exchange counts, and `graffy metrics` reports it separately.
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Verified decision-model routing with a local Strands Decider server. The
+  [opt-in test](docs/decider.md#repeat-the-local-compatibility-check) checks
+  the model, probabilities, usage, and linked answer journal (#17).
+
 - Running `graffy` opens chat with phrase routing. A terminal opens the
   full-screen composer, and redirected input or output uses line-by-line
   chat. Use `graffy tui` to browse run journals (#17).

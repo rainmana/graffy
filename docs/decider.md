@@ -14,8 +14,8 @@ confidence reaches the threshold **you** set.
 | | Hosted: Jev (TypeSafe AI) | Local: Strands Decider |
 | --- | --- | --- |
 | Your messages go to | `api.typesafe.ai` | Your own machine only |
-| Needs | An API key | Python 3.10+, several GB of disk and memory |
-| Status in graffy | Exercised end to end | **Not yet run against graffy** — see below |
+| Needs | An API key | Python 3.11+, several GB of disk and memory |
+| Status in graffy | Exercised end to end | Exercised end to end on macOS arm64 with CPU inference |
 
 ## 2a. Hosted Jev
 
@@ -35,29 +35,23 @@ $ curl -s https://api.typesafe.ai/v1/models -H "Authorization: Bearer $GRAFFY_DE
 ## 2b. Local Strands Decider
 
 [Strands Decider](https://github.com/strands-labs/strands-decider) is an
-Apache-2.0 family of open decision models with a small HTTP server. The
-commands below are **from its own documentation**. graffy's adapter was written
-against its published request/response schema, but nobody has yet run the two
-together, so treat this section as the expected path and report what happens.
-Its documentation also says compatibility with the Jev API "is not verified".
-
-Start the server. With [uv](https://docs.astral.sh/uv/) nothing needs
-installing first:
+Apache-2.0 family of open decision models with a local HTTP server. Start the
+2B model used in Graffy's compatibility check with [uv](https://docs.astral.sh/uv/):
 
 ```console
-$ uvx strands-decider serve StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 --port 8000
+$ uvx --from strands-decider==0.4.0 strands-decider serve StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 --host 127.0.0.1 --port 8000 --device cpu --no-warmup
 ```
 
 or with pip:
 
 ```console
-$ pip install strands-decider
-$ strands-decider serve StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 --port 8000
+$ pip install strands-decider==0.4.0
+$ strands-decider serve StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 --host 127.0.0.1 --port 8000 --device cpu --no-warmup
 ```
 
 - The first start downloads the model weights from Hugging Face.
-- Add `--device cpu` to force CPU; on Apple silicon it uses the GPU (`mps`) by
-  default. Its README lists other sizes and when to pick them.
+- The example selects CPU and skips warming every request shape at startup.
+  The upstream README describes other devices and model sizes.
 - It listens on `127.0.0.1` only and **has no authentication**. Upstream says
   to use it for local experiments only. Do not expose it to a network.
 
@@ -71,10 +65,33 @@ Then point graffy at it. No model name or key is needed:
 
 ```console
 $ export GRAFFY_DECIDER_URL=http://127.0.0.1:8000
+$ unset GRAFFY_DECIDER_API_KEY GRAFFY_DECIDER_MODEL
 $ export GRAFFY_ROUTER_MIN_CONFIDENCE=<a number from 0 to 1>
 ```
 
 Plain `http://` is accepted only for `localhost`, `127.0.0.1` and `[::1]`.
+
+### Repeat the local compatibility check
+
+With the server ready, run this from the Graffy repository:
+
+```console
+$ cargo test --test cli_chat live_local_strands_decider_routes_a_chat_turn -- --ignored --exact --nocapture
+```
+
+The test uses `127.0.0.1:8000`. Set `GRAFFY_TEST_STRANDS_PORT` if the server
+listens on another port. It compares the model from `/health` with the
+routing journal, checks the probabilities and token usage, and follows the
+journal link to the graph that delivered the answer. It uses a fresh Graffy
+home and offline drafting and review. Only the routing question uses live
+inference. The ordinary workspace tests require no Strands server.
+
+On 2026-12-05, Strands reported confidence **0.8092** for Decision Framework
+on “Should I rent or buy a flat?” and usage of **145 input tokens and 1
+output token**. At a test threshold of 0, Graffy ran Decision Framework.
+In a second run at 0.95, it ran Default Conversation. These observations
+cover one routing prompt on macOS arm64 using CPU inference, Strands
+0.4.0, and the 2B v1 checkpoint. [Server release](https://pypi.org/project/strands-decider/0.4.0/) · [Model revision](https://huggingface.co/StrandsAgents/strands-decider-2B-qwen3.5-v1-2610/tree/216d1ccb46a9e9b036eb9187b248db98480f77d4)
 
 ## 3. Choose the threshold
 

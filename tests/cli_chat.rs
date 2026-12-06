@@ -954,6 +954,97 @@ fn decider_routing_follows_the_model_only_above_the_configured_threshold() {
     assert!(h.runs().iter().all(|(m, _)| m.graph_id != DECISION));
 }
 
+/// Only the routing call uses a live model. The sandbox supplies the built-in
+/// catalog and the offline invoker delivers the target graph's answer.
+#[tokio::test]
+#[ignore = "needs a local Strands Decider server (docs/decider.md)"]
+async fn live_local_strands_decider_routes_a_chat_turn() -> anyhow::Result<()> {
+    use anyhow::Context;
+    #[derive(serde::Deserialize)]
+    struct Health {
+        status: String,
+        model: String,
+    }
+
+    // Accept only a port so a configured hosted URL or API key cannot be used.
+    let port = std::env::var("GRAFFY_TEST_STRANDS_PORT")
+        .unwrap_or_else(|_| "8000".into())
+        .parse::<std::num::NonZeroU16>()
+        .context("GRAFFY_TEST_STRANDS_PORT must be a TCP port (1–65535)")?;
+    let endpoint = format!("127.0.0.1:{port}");
+    let url = format!("http://{endpoint}");
+    let health: Health = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?
+        .get(format!("{url}/health"))
+        .send()
+        .await
+        .with_context(|| format!("start a Strands Decider server on {endpoint} (docs/decider.md)"))?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(health.status, "ok");
+    assert!(!health.model.trim().is_empty());
+
+    let h = Sandbox::new();
+    let o = h.chat_env(
+        &["--route=decider"],
+        "Should I rent or buy a flat?\n",
+        &[
+            ("GRAFFY_DECIDER_URL", &url),
+            ("GRAFFY_ROUTER_MIN_CONFIDENCE", "0"),
+            ("NO_PROXY", "127.0.0.1"),
+            ("no_proxy", "127.0.0.1"),
+        ],
+    );
+    assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
+    let runs = h.runs();
+    let [(router, events), (target, turns)] = runs.as_slice() else {
+        anyhow::bail!(
+            "expected a routing run and its target, got {} runs",
+            runs.len()
+        );
+    };
+    assert_eq!(router.run_kind, wire::RunKind::Routing as i32);
+    let d = graffy_core::route::decision_from(events).context("missing routing decision")?;
+    assert_eq!(d.router, "decider");
+    assert_eq!(d.decided_at_endpoint, endpoint);
+    assert_eq!(d.decided_by_model, health.model);
+    let confidence = d.confidence.context("missing reported confidence")?;
+    assert!((0.0..=1.0).contains(&confidence));
+    let mut offered: BTreeSet<_> = d.considered.iter().map(String::as_str).collect();
+    offered.insert("graffy.builtin.conversation");
+    assert!(offered.contains(d.chosen_graph_id.as_str()));
+    assert_eq!(
+        d.probabilities
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        offered
+    );
+    assert!(d.probabilities.values().all(|p| (0.0..=1.0).contains(p)));
+    let call = events
+        .iter()
+        .find_map(|e| match &e.event {
+            Some(Event::ModelCall(c)) if c.purpose == "route" => Some(c),
+            _ => None,
+        })
+        .context("missing routing model call")?;
+    assert_eq!(call.model, health.model);
+    assert_eq!(call.provider, endpoint);
+    assert!(call.input_tokens > 0 && call.output_tokens > 0);
+    assert_eq!(target.routed_by_run_id, router.run_id);
+    assert_eq!(target.graph_id, d.chosen_graph_id);
+    assert_eq!(delivered(turns), 1);
+    eprintln!(
+        "{} chose {} (confidence {confidence}, {} input / {} output tokens)",
+        call.model, target.graph_id, call.input_tokens, call.output_tokens
+    );
+    Ok(())
+}
+
 #[test]
 fn decider_routing_refuses_to_start_on_guessed_or_missing_configuration() {
     let h = Sandbox::new();
