@@ -465,7 +465,7 @@ fn a_live_test_refuses_bindings_from_the_other_family() {
     );
 }
 
-/// A non-offline `graffy run` whose provider configuration is only what the
+/// A live CLI command whose provider configuration is only what the
 /// test binds: a developer's real bindings, output caps or proxy settings must
 /// not change what a hermetic test exercises.
 fn hermetic_command(home: &Sandbox, ollama_base_url: &str, bindings: &[(&str, &str)]) -> Command {
@@ -482,8 +482,7 @@ fn hermetic_command(home: &Sandbox, ollama_base_url: &str, bindings: &[(&str, &s
     command
         .envs(bindings.iter().copied())
         .env("OLLAMA_API_BASE_URL", ollama_base_url)
-        .env("NO_PROXY", "127.0.0.1")
-        .args(["run", GRAPH_ID, "--prompt", PROMPT]);
+        .env("NO_PROXY", "127.0.0.1");
     command
 }
 
@@ -509,6 +508,7 @@ fn unreachable_provider_fails_loudly_and_releases_nothing() {
     // Not a model name: nothing ever serves it.
     let target = "ollama:no-model-is-served-here";
     let out = hermetic_command(&home, &base_url, &[("GRAFFY_MODEL_BALANCED", target)])
+        .args(["run", GRAPH_ID, "--prompt", PROMPT])
         .output()
         .unwrap();
     let said = transcript(&out);
@@ -562,7 +562,7 @@ const STUB_REPLY: &str = "PASS. Stub reply: the message was received.";
 /// test can show that. It exists so the acceptance check the live tests rely
 /// on runs in every offline gate instead of rotting unexecuted.
 fn spawn_stub_ollama(
-    displayed: mpsc::Receiver<()>,
+    displayed: Option<mpsc::Receiver<()>>,
 ) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -604,13 +604,14 @@ fn spawn_stub_ollama(
                 first.to_string().len() + reply.len() + 2
             )
             .unwrap();
-            if first_request {
+            let progress_check = displayed.as_ref().filter(|_| first_request);
+            if let Some(displayed) = progress_check {
                 displayed
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("CLI must report progress before more bytes are sent");
             }
             writeln!(connection, "{first}").unwrap();
-            if first_request {
+            if let Some(displayed) = progress_check {
                 displayed
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("CLI must report progress before more bytes are sent");
@@ -619,6 +620,70 @@ fn spawn_stub_ollama(
         }
     });
     (base_url, requests)
+}
+
+/// Run the real zero-argument command through a pipe. The chosen graph may
+/// use the model; selecting it by phrase must be local and journaled.
+#[test]
+fn bare_graffy_routes_a_piped_phrase_and_runs_the_selected_graph() {
+    const DECISION: &str = "graffy.builtin.reasoning.decision-framework";
+    let home = Sandbox::new();
+    let (url, _) = spawn_stub_ollama(None);
+    let mut child = hermetic_command(
+        &home,
+        &url,
+        &[
+            ("GRAFFY_MODEL_FAST", "ollama:stub"),
+            ("GRAFFY_MODEL_BALANCED", "ollama:stub"),
+            ("GRAFFY_MODEL_FRONTIER", "ollama:stub"),
+        ],
+    )
+    .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "What are the pros and cons of renting?"
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", transcript(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("running 'Decision Framework'"));
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("resume this chat:") && l.ends_with(" --route"))
+    );
+    let journals: Vec<_> = home
+        .journals()
+        .iter()
+        .map(|p| JournalReader::read_all(p).unwrap())
+        .collect();
+    assert_eq!(journals.len(), 2, "one routing run and one answer");
+    let router = journals
+        .iter()
+        .find(|j| graffy_core::route::decision_from(j).is_some())
+        .unwrap();
+    let decision = graffy_core::route::decision_from(router).unwrap();
+    assert_eq!(decision.router, "phrases");
+    assert_eq!(decision.chosen_graph_id, DECISION);
+    assert!(model_calls(router).is_empty());
+    let target = journals
+        .iter()
+        .find(|j| {
+            matches!(&j[0].event, Some(Event::RunStarted(m))
+        if m.graph_id == DECISION && m.routed_by_run_id == router[0].run_id)
+        })
+        .unwrap();
+    assert_eq!(
+        run_finished(target).unwrap().status,
+        wire::RunStatus::Succeeded as i32
+    );
+    assert_eq!(released_answers(target).len(), 1);
 }
 
 /// Read one HTTP request with a `Content-Length` JSON body.
@@ -653,7 +718,7 @@ fn read_json_request(connection: &mut TcpStream) -> serde_json::Value {
 #[test]
 fn stub_provider_run_passes_the_live_acceptance_check() {
     let (advance, displayed) = mpsc::channel();
-    let (base_url, requests) = spawn_stub_ollama(displayed);
+    let (base_url, requests) = spawn_stub_ollama(Some(displayed));
     let home = Sandbox::new();
     let mut process = hermetic_command(
         &home,
@@ -665,6 +730,7 @@ fn stub_provider_run_passes_the_live_acceptance_check() {
             ("GRAFFY_MAX_OUTPUT_TOKENS_BALANCED", "321"),
         ],
     )
+    .args(["run", GRAPH_ID, "--prompt", PROMPT])
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .spawn()
@@ -747,6 +813,7 @@ fn rejected_stream_keeps_terminal_usage_and_releases_nothing() {
         });
         let home = Sandbox::new();
         let out = hermetic_command(&home, &url, &[("GRAFFY_MODEL_BALANCED", "ollama:stub")])
+            .args(["run", GRAPH_ID, "--prompt", PROMPT])
             .output()
             .unwrap();
         server.join().unwrap();

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Running `graffy` opens chat with phrase routing. A terminal opens the
+  full-screen composer, and redirected input or output uses line-by-line
+  chat. Use `graffy tui` to browse run journals (#17).
+
 - Teach a preferred graph for a misrouted message with `graffy lessons reroute
   <journal> --to <GRAPH_ID>` or `--plain`. Future routed turns for that exact
   message use the confirmed graph revision and cite the lesson receipt (#17).
