@@ -1,9 +1,9 @@
 use graffy_core::{
     control::{Cancellation, RemainingBudget},
-    error::ModelError,
+    error::{ModelError, ToolError},
     exec::{
         ApprovalHandler, ApprovalOutcome, AutoApprove, Executor, ModelInvoker, ModelRequest,
-        ModelResponse, OfflineEcho, RunInput,
+        ModelResponse, OfflineEcho, PreparedToolCall, RunInput, ToolInvoker, ToolResponse,
     },
     journal::{JournalReader, JournalWriter, wire},
     spec::{EdgeSpec, GraphSpec, NodeSpec},
@@ -45,6 +45,7 @@ fn linear(kinds: &[&str]) -> GraphSpec {
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<ModelRequest>>,
+    cost_usd: f64,
     delay: bool,
     reject: bool,
 }
@@ -74,7 +75,7 @@ impl ModelInvoker for Fake {
             .into(),
             input_tokens: 2,
             output_tokens: 3,
-            cost_usd: 0.0,
+            cost_usd: self.cost_usd,
             latency_ms: 0,
         })
     }
@@ -193,6 +194,55 @@ async fn aggregate_budget_reaches_each_invoker_and_exhaustion_stops_dispatch() {
     assert!(f.calls.lock().unwrap().is_empty());
     std::fs::remove_file(out.journal_path).unwrap();
 }
+#[tokio::test]
+async fn exhausted_budgets_stop_bound_research_before_discovery() {
+    struct Tools {
+        bound: bool,
+    }
+    #[async_trait::async_trait]
+    impl ToolInvoker for Tools {
+        fn may_query_research(&self) -> bool {
+            self.bound
+        }
+        async fn prepare_research(&self, _: &str) -> Result<Option<PreparedToolCall>, ToolError> {
+            panic!("research discovery must not contact the server");
+        }
+        async fn invoke(&self, _: &str, _: &str, _: &str) -> Result<ToolResponse, ToolError> {
+            panic!("research must not dispatch a tool call");
+        }
+    }
+
+    for (tokens, usd) in [(Some(10), None), (None, Some(0.5))] {
+        for (opt_in, bound) in [(true, true), (true, false), (false, true)] {
+            let mut s = linear(&["intake", "model", "verify", "research", "respond"]);
+            s.policy.budget.max_tokens = tokens;
+            s.policy.budget.max_usd = usd;
+            if opt_in {
+                s.nodes[3]
+                    .params
+                    .insert("source".into(), "mcp.research".into());
+            }
+            let executor = Executor {
+                tool_invoker: Some(Arc::new(Tools { bound })),
+                ..Default::default()
+            };
+            // Draft and verify spend exactly the cap. Local work can finish.
+            let fake = Fake {
+                cost_usd: 0.25,
+                ..Default::default()
+            };
+            let (out, _) = execute(&s, executor, &fake, &AutoApprove).await;
+            let expected = if opt_in && bound {
+                wire::RunStatus::BudgetExhausted
+            } else {
+                wire::RunStatus::Succeeded
+            };
+            assert_eq!(out.status, expected);
+            std::fs::remove_file(out.journal_path).unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn quality_halt_does_not_escalate_or_release() {
     let f = Fake {

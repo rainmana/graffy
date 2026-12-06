@@ -288,6 +288,10 @@ impl RegistryToolInvoker {
 
 #[async_trait::async_trait]
 impl ToolInvoker for RegistryToolInvoker {
+    fn may_query_research(&self) -> bool {
+        self.research.is_some()
+    }
+
     async fn prepare_research(&self, prompt: &str) -> Result<Option<PreparedToolCall>, ToolError> {
         let Some((server, name)) = &self.research else {
             return Ok(None);
