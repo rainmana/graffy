@@ -185,7 +185,8 @@ critical path.
   (`GRAFFY_RESEARCH_TOOL=server/tool`). The draft consumes its `research-result`
   IU and inherits the MCP receipt. Intake uses a whole-prompt IU.
   `graffy-mcw` exports vocabulary; `graffy-agents` and `graffy-evals` are scaffolds.
-  FTS/vectors/temporal recall, learned lessons, model raters, fine-grained claim
+  Operator-confirmed repair lessons (ADR-0016) feed future turns on an exact graph revision.
+  FTS/vectors/temporal recall, model raters, fine-grained claim
   grounding, executable repair graphs, pricing and bundles remain future work.
 - Chat (ADR-0010): steps 1–3 are in — `src/turn.rs` is the shared turn runner
   every frontend drives (never add a second execution path), `graffy chat` is the

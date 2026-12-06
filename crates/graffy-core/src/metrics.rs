@@ -202,7 +202,8 @@ impl RunMetrics {
                 | Event::McwSnapshot(_)
                 | Event::BoundaryEvent(_)
                 | Event::Segmentation(_)
-                | Event::GraphRouting(_) => {}
+                | Event::GraphRouting(_)
+                | Event::LessonConfirmed(_) => {}
             }
         }
         m.max_node_visits = visits.values().copied().max().unwrap_or(0);
@@ -236,6 +237,12 @@ pub fn is_routing_run(r: &RunMetrics) -> bool {
     r.run_kind == wire::RunKind::Routing as i32
 }
 
+fn is_execution(r: &RunMetrics) -> bool {
+    !is_rating_observation(r)
+        && !is_routing_run(r)
+        && r.run_kind != wire::RunKind::LessonDistillation as i32
+}
+
 /// Convergence view per EXTERNAL ATTEMPT GROUP (P0.1): one prompt→response
 /// attempt group and its automatic retries. Convergence is computed here,
 /// never per whole session — a session of five clean exchanges is five
@@ -258,7 +265,7 @@ pub fn attempt_groups_from_rows(rows: &[RunMetrics]) -> Vec<AttemptGroupMetrics>
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, AttemptGroupMetrics> = BTreeMap::new();
     for r in rows {
-        if is_rating_observation(r) || is_routing_run(r) {
+        if !is_execution(r) {
             continue;
         }
         let gid = if r.attempt_group_id.is_empty() {
@@ -296,7 +303,7 @@ pub fn sessions_from_rows(rows: &[RunMetrics]) -> Vec<SessionMetrics> {
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, SessionMetrics> = BTreeMap::new();
     for r in rows {
-        if r.session_id.is_empty() || is_rating_observation(r) || is_routing_run(r) {
+        if r.session_id.is_empty() || !is_execution(r) {
             continue;
         }
         let entry = map.entry(r.session_id.clone()).or_insert_with(|| {
@@ -420,10 +427,7 @@ impl AggregateMetrics {
         // P0.1: rating observations are ABOUT sessions — they contribute
         // their HRDM samples and nothing else to any aggregate.
         // Routing runs likewise: counted once as routing, never as execution.
-        let exec_rows: Vec<&RunMetrics> = rows
-            .iter()
-            .filter(|r| !is_rating_observation(r) && !is_routing_run(r))
-            .collect();
+        let exec_rows: Vec<&RunMetrics> = rows.iter().filter(|r| is_execution(r)).collect();
         for r in rows.iter().filter(|r| is_routing_run(r)) {
             a.routing_runs += 1;
             a.routing_tokens += r.input_tokens + r.output_tokens;

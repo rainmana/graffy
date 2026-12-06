@@ -322,6 +322,28 @@ Open repair episodes are right-censored and receive no numeric total repair cost
 See [the v2 draft adaptation](docs/mcw/alpha6-adaptation.md) for the JSON format,
 citation rules and prospective reliability protocol.
 
+### Lessons from confirmed repairs
+
+Use `graffy lessons distill` with an attempt journal and its immediate retry.
+The preview shows each repair ID, the linked failure signal and the repair
+summary. After inspecting both runs, confirm the repair that resolved the
+specific failure. `graffy runs` lists indexed run IDs and journal paths.
+
+```console
+$ graffy lessons distill first.journal retry.journal
+$ graffy lessons distill first.journal retry.journal --confirm <REPAIR_ID>
+$ graffy lessons
+```
+
+The distiller runs a local graph and records both source event references.
+Use `graffy replay <distillation-journal> --events` to inspect them.
+The listing groups confirmed pairs by graph revision and prompting advice.
+For example, a confirmed overcompression repair can remind a future draft
+to list the distinctions and exceptions a summary must preserve. Future
+`run` and `chat` turns on the same graph ID and exact TOML hash receive the
+advice as a journaled `durable-lesson` IU. Reconfirming a repair counts it once.
+[Lesson design and evidence limits](docs/adr/0016-confirmed-repair-lessons.md)
+
 ### Metrics
 
 ```console
@@ -515,7 +537,7 @@ The project is intentionally pre-alpha. The main implementation boundaries are:
 - The `intake` node records the complete prompt as one L1 goal IU; it does not yet perform the decomposition described by the built-in graph prose.
 - Reviewers receive the original request and source IUs already consumed by the draft, through the graph-configured reviewer provider. Receipt/support checks are deterministic; claim entailment remains model-judged. Prompt receipts alone do not prove factual claims.
 - `policy.routing.on_quality_fail` accepts `escalate` or `halt`. Different tiers use a different provider/model only when environment bindings make them different.
-- Broader MCW streaming detectors, durable learned lessons, automatic compaction graphs, and H/R/D/M raters are Phase 3 work. Current detection covers judge-labelled review failures and visit-cap exhaustion.
+- Broader MCW streaming detectors, automatic compaction graphs, and H/R/D/M raters are Phase 3 work. Current detection covers judge-labelled review failures and visit-cap exhaustion.
 - The database is a graph/run/journal/MCP registry today. Episodic FTS memory, vector retrieval, temporal knowledge graphs, and layered recall are not implemented yet.
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.

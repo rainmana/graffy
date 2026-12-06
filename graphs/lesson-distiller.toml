@@ -1,0 +1,13 @@
+[graph]
+id = "graffy.mcw.lesson-distiller"
+name = "Confirmed repair lesson distiller"
+version = "0.1.0"
+description = "Distills one operator-confirmed pair from two linked execution journals."
+
+[policy.budget]
+max_seconds = 30
+
+[[node]]
+id = "distill"
+kind = "lesson.distill"
+description = "Record prompting advice for the confirmed failure and repair."

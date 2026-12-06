@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `graffy lessons` lists prompting advice from confirmed failure/repair pairs.
+  The distiller records the two source events. Future turns receive the advice
+  only when their graph ID and spec hash match (#3).
+
 - Decider chat accepts an optional HTTP deadline in `GRAFFY_DECIDER_TIMEOUT_SECS`.
   When unset, the routing graph's existing run budget sets the deadline (#38).
 

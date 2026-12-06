@@ -135,6 +135,12 @@ and run-passed outcomes, not demonstrated target resolution. Human HRDM collecti
 uses confirmed boundary units with frozen proposals and separately recorded
 corrections. The [v2 adaptation](mcw/alpha6-adaptation.md) remains draft/calibration only.
 
-Learned lessons, model raters, executable repair graphs, fine-grained IU/claim
+The lesson distiller takes an operator-confirmed failure/repair pair from two
+linked attempts. It journals the source references and indexes prompting advice
+in libSQL. The shared turn runner looks up advice by graph ID and spec hash.
+Distillations have their own run kind and are excluded from execution metrics.
+[Confirmed repair lessons](adr/0016-confirmed-repair-lessons.md)
+
+Model raters, executable repair graphs, fine-grained IU/claim
 grounding, FTS/vectors/temporal recall, compaction, pricing and research bundles
 remain future work.

@@ -114,6 +114,7 @@ pub struct TurnRunner {
     attempt_group: Option<String>,
     prior_run_id: Option<String>,
     feedback: Vec<RepairFeedback>,
+    lessons: Vec<graffy_core::exec::LessonHint>,
     tokens_spent: u64,
     usd_spent: f64,
     attempt: u32,
@@ -128,6 +129,7 @@ impl TurnRunner {
             attempt_group: None,
             prior_run_id: None,
             feedback: Vec::new(),
+            lessons: Vec::new(),
             tokens_spent: 0,
             usd_spent: 0.0,
             attempt: 0,
@@ -151,6 +153,25 @@ impl TurnRunner {
     /// whole-turn budget check has passed, so a frontend never announces an
     /// attempt that did not start.
     pub async fn attempt(&mut self, on_start: impl FnOnce(u32, u32)) -> anyhow::Result<RunOutcome> {
+        // Take one snapshot for the whole attempt group, including its retries.
+        if self.attempt == 0 {
+            let path = crate::db_path();
+            let mut hints = Vec::new();
+            if path.try_exists()? {
+                let store = graffy_memory::Store::open(&path).await?;
+                let sha = graffy_core::exec::sha256_hex(self.turn.spec_text.as_bytes());
+                for summary in store
+                    .lessons(Some((&self.turn.spec.graph.id, &sha)))
+                    .await?
+                {
+                    hints.push(graffy_core::exec::LessonHint {
+                        advice: summary.advice,
+                        confirmation_ref: summary.confirmation_ref,
+                    });
+                }
+            }
+            self.lessons = hints;
+        }
         let budget = &self.turn.spec.policy.budget;
         let remaining = RemainingBudget {
             tokens: budget
@@ -205,6 +226,7 @@ impl TurnRunner {
                     routed_by_run_id: self.turn.routed_by.clone(),
                     run_kind: run_kind as i32,
                     prior_boundary: self.turn.history.entries.clone(),
+                    lessons: self.lessons.clone(),
                 },
                 &path,
                 self.turn.invoker.as_ref(),
