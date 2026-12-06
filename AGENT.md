@@ -215,7 +215,8 @@ critical path.
   Desktop/web is tabled indefinitely. The optional graph inspection view is not
   a prerequisite for chat.
 - Context policy (ADR-0014, stop-gap for #30): `turn::TurnHistory::select` is the
-  only way history reaches a turn. Over the byte limit it keeps the opening human
+  only way history reaches a turn. Tier settings apply to the selected graph,
+  including revision targets on its ladder. Over the byte limit it keeps the opening human
   turn, every explicit correction, and recent turns. It discloses omissions to the human, the model and
   the journal; if that cannot fit it refuses the turn. Never trim history
   anywhere else, and never without the disclosure. Compaction is still open.

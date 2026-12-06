@@ -1,4 +1,6 @@
 //! Release acceptance journeys through the real CLI, using only offline models.
+mod support;
+
 use graffy_core::{
     journal::{JournalReader, wire},
     spec::{EdgeSpec, GraphSpec},
@@ -21,11 +23,10 @@ impl Sandbox {
         Self(p)
     }
     fn cmd(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_graffy"));
+        let mut c = support::command(env!("CARGO_BIN_EXE_graffy"));
         c.env("GRAFFY_HOME", &self.0)
             .env_remove("GRAFFY_DATA_DIR")
-            .env_remove("GRAFFY_RESEARCH_TOOL")
-            .env_remove("GRAFFY_CONTEXT_MAX_BYTES");
+            .env_remove("GRAFFY_RESEARCH_TOOL");
         c
     }
     fn run(&self, args: &[&str], input: &str) -> Output {

@@ -1,12 +1,12 @@
 //! End-to-end CLI tests for the rating surface (P0.2).
+mod support;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn graffy() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_graffy"));
-    command
-        .env_remove("GRAFFY_CONTEXT_MAX_BYTES")
-        .env_remove("GRAFFY_RESEARCH_TOOL");
+    let mut command = support::command(env!("CARGO_BIN_EXE_graffy"));
+    command.env_remove("GRAFFY_RESEARCH_TOOL");
     command
 }
 

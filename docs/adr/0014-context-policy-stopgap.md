@@ -64,12 +64,13 @@ vocabulary. A token is at least one byte, so bytes are an upper bound on
 tokens, and it is the unit the adapter already reserves input with. Reporting
 "tokens" here would be an invented number.
 
-**Where the limit comes from.**
+**How tier settings determine the limit.**
 
-- `GRAFFY_CONTEXT_MAX_BYTES`, when the human sets it. It wins in both
-  directions. graffy does not know the context window of the model a tier is
-  bound to, so this is the human's knob for it. A value that is not a positive
-  whole number stops `chat` and `run` before anything is sent.
+- A tier uses `GRAFFY_CONTEXT_MAX_BYTES_<TIER>` first. Unspecified tiers use
+  `GRAFFY_CONTEXT_MAX_BYTES` when set. Both take positive whole UTF-8 byte
+  counts. Custom tiers use the same uppercase environment suffix convention as
+  output-token limits. Invalid settings are reported by `graffy doctor` and
+  stop chat and run at startup.
 - Otherwise, from the graph's own token budget: `policy.budget.max_tokens`
   divided by the number of `model` and `verify` nodes. Each of those nodes
   dispatches the history once on a clean pass, and the adapter reserves one
@@ -78,6 +79,17 @@ tokens, and it is the unit the adapter already reserves input with. Reporting
   200,000 ÷ 2 = 100,000 bytes.
 - A graph with no token budget, or no model-calling node, implies no limit.
   graffy does not invent one; the history is carried whole, as before.
+
+Graffy selects history once for the target graph. It takes the smallest limit
+among its model and verify nodes (default tier `balanced`). When a verifier
+can send a revision to a model-calling node, Graffy reserves for the higher
+rungs of that target's ladder as well. The plan includes those higher rungs
+even if the current run succeeds on its first draft. A halt policy, a pass-only
+edge, or a tier outside the ladder introduces no escalation rungs. This gives
+each attempt the same preserved corrections and gives the reviewer the sources
+consumed by its draft. Routed chat plans for the graph chosen for that message.
+When a tier setting triggers trimming, the frontend notice and each journaled
+omission marker identify its environment key.
 
 The derived limit is a planning share, **not a guarantee**. System text,
 outputs and revise loops also spend the budget, and a real tokenizer usually
@@ -106,8 +118,6 @@ omission notice is an invitation to repair, not a repair.
 
 - A constraint stated in an ordinary middle turn can still be omitted.
   Each omission is disclosed. Use `/correct` to mark an explicit correction.
-- One limit for the whole turn, not per tier. A graph that escalates to a tier
-  bound to a smaller model can still overflow that model.
 - The measure covers the request and the history. A node's system text,
   context passed from earlier nodes and review feedback are not counted.
 - Nothing is summarized. That is deliberate: a summary is model output and

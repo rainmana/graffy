@@ -18,7 +18,7 @@
 //! * `PauseForDisambiguation` — human-in-the-loop checkpoint; the
 //!   [`ApprovalHandler`] resolves it and the decision is journaled.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -708,7 +708,7 @@ impl NodeCtx<'_> {
                     .node
                     .model_tier
                     .clone()
-                    .unwrap_or_else(|| "balanced".to_owned()),
+                    .unwrap_or_else(|| DEFAULT_MODEL_TIER.to_owned()),
                 chosen_provider: call.provider.clone(),
                 chosen_model: call.model.clone(),
                 escalation_level: self.escalation_level,
@@ -1088,12 +1088,12 @@ impl NodeBehavior for VerifyNode {
                     support_level_name(strongest),
                     support_level_name(floor as i32),
                 );
-                let mut out = NodeOutput::default();
-                out.guard_facts
-                    .insert("verdict".to_owned(), "revise".to_owned());
                 return Ok(NodeExecutionResult::Escalate {
                     reason,
-                    output: out,
+                    output: NodeOutput {
+                        guard_facts: revision_facts(),
+                        ..Default::default()
+                    },
                 });
             }
         }
@@ -1226,8 +1226,7 @@ impl NodeBehavior for VerifyNode {
                 evidence_ids: vec![judge_artifact_id.clone()],
                 ..Default::default()
             }));
-            out.guard_facts
-                .insert("verdict".to_owned(), "revise".to_owned());
+            out.guard_facts = revision_facts();
             Ok(NodeExecutionResult::Escalate {
                 reason: response.text,
                 output: out,
@@ -1404,17 +1403,70 @@ impl Default for Executor {
     }
 }
 
+const DEFAULT_MODEL_TIER: &str = "balanced";
+
+fn ladder_from<'a>(ladder: &'a [String], base: &str) -> &'a [String] {
+    ladder
+        .iter()
+        .position(|rung| rung == base)
+        .map_or(&[], |i| &ladder[i..])
+}
+
 fn resolve_tier(ladder: &[String], base: &str, escalation: u32) -> String {
-    if escalation == 0 || ladder.is_empty() {
-        return base.to_owned();
-    }
-    match ladder.iter().position(|t| t == base) {
-        Some(pos) => {
-            let target = (pos + escalation as usize).min(ladder.len() - 1);
-            ladder[target].clone()
+    let rungs = ladder_from(ladder, base);
+    rungs
+        .get(escalation as usize)
+        .or_else(|| rungs.last())
+        .map_or(base, String::as_str)
+        .to_owned()
+}
+
+fn revision_facts() -> BTreeMap<String, String> {
+    BTreeMap::from([("verdict".to_owned(), "revise".to_owned())])
+}
+
+/// Model tiers to budget for before a turn. Only a passing successor of an
+/// escalating verifier can move up the ladder. Reserve its higher rungs so
+/// all attempts and reviewers can share the same disclosed history.
+pub fn planned_model_tiers(spec: &GraphSpec) -> BTreeSet<String> {
+    let verifiers: HashSet<_> = spec
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "verify")
+        .map(|n| &n.id)
+        .collect();
+    let revision = revision_facts();
+    let revision_targets: HashSet<_> = spec
+        .edges
+        .iter()
+        .filter(|edge| {
+            spec.policy.routing.on_quality_fail.as_deref() != Some("halt")
+                && verifiers.contains(&edge.from)
+                && edge
+                    .when
+                    .as_ref()
+                    .is_none_or(|g| eval_guard(g, &revision).unwrap_or(false))
+        })
+        .map(|edge| &edge.to)
+        .collect();
+
+    let mut tiers = BTreeSet::new();
+    for node in spec
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind.as_str(), "model" | "verify"))
+    {
+        let base = node.model_tier.as_deref().unwrap_or(DEFAULT_MODEL_TIER);
+        tiers.insert(base.to_owned());
+        if revision_targets.contains(&node.id) {
+            tiers.extend(
+                ladder_from(&spec.policy.routing.ladder, base)
+                    .iter()
+                    .cloned(),
+            );
         }
-        None => base.to_owned(),
     }
+    tiers
 }
 
 impl Executor {
@@ -1698,7 +1750,7 @@ impl Executor {
             let base_tier = node
                 .model_tier
                 .clone()
-                .unwrap_or_else(|| "balanced".to_owned());
+                .unwrap_or_else(|| DEFAULT_MODEL_TIER.to_owned());
             let effective_tier =
                 resolve_tier(&spec.policy.routing.ladder, &base_tier, escalation_level);
 

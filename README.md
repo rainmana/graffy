@@ -261,13 +261,20 @@ turns and disclosures exceed the limit, Graffy stops before drafting.
 Use `/correct <text>` in chat or `run --session <ID> --correction` to record a
 correction that later turns must keep.
 
-The limit is `GRAFFY_CONTEXT_MAX_BYTES` when you set it (a positive whole number;
-choose it for the model you bound, because graffy does not know any model's
-context window). Otherwise it is the graph's token budget divided by its
-model-calling nodes, counting one token per byte like the reserve above: 100,000
-bytes for the built-in conversation graph. That derived limit is deliberately
-conservative and is not a guarantee against running out of budget. A graph with
-no token budget has no limit unless you set one.
+Set `GRAFFY_CONTEXT_MAX_BYTES_<TIER>` to a positive byte count for the model
+bound to that tier. For example, with `GRAFFY_CONTEXT_MAX_BYTES=12000` and
+`GRAFFY_CONTEXT_MAX_BYTES_FRONTIER=4000`, a continued default chat selects at
+most 4,000 bytes of request and history because a revision can use `frontier`.
+A graph that uses only `balanced` gets 12,000. `graffy doctor` lists the settings.
+
+Each tier uses its own setting first, then the global setting, then the graph's
+token budget divided by its number of model and verify nodes (100,000 bytes
+for default chat). Graffy uses the smallest applicable limit so the draft, its
+review, and any retries share one history. The selected graph determines
+which tiers apply. A graph without a token budget has no derived limit.
+System text, evidence, draft output and review feedback can add further bytes
+to an individual provider request.
+
 
 > [!NOTE]
 > Provider token counts are recorded when the provider returns them. USD pricing tables are not implemented yet, so live model calls deliberately record `cost_usd = 0.0`; USD budget and cost output should not yet be treated as real spend accounting.
@@ -591,7 +598,7 @@ The project is intentionally pre-alpha. The main implementation boundaries are:
 - The database is a graph/run/journal/MCP registry today. Episodic FTS memory, vector retrieval, temporal knowledge graphs, and layered recall are not implemented yet.
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.
-- The context policy measures UTF-8 bytes and applies one limit across model tiers. Constraints in ordinary middle turns can be omitted with a disclosure. Explicit corrections are protected. IU-aware compaction is still open.
+- The context policy measures UTF-8 bytes and selects one shared history using the smallest applicable tier limit. Constraints in ordinary middle turns can be omitted with a disclosure. Explicit corrections are protected. IU-aware compaction is still open.
 - Bare `graffy` starts phrase-routed chat. An explicit `graffy chat` enables routing with `--route`. `graffy run` runs the graph you name.
 - The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. It has been used on macOS; Windows Terminal and WSL are unchecked.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.
