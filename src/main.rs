@@ -4,6 +4,7 @@
 //! inspectable, durable, shareable agent graph. See docs/ARCHITECTURE.md.
 
 mod chat_graphify;
+mod embedding_router;
 mod input;
 mod lessons;
 mod rating;
@@ -120,7 +121,7 @@ enum Command {
         /// built-in conversation graph.
         #[arg(long)]
         graph: Option<String>,
-        /// Deterministic offline echo invoker (no model, no network).
+        /// Use offline echo for the answer. Explicit embedding or decider routing still contacts its endpoint.
         #[arg(long)]
         offline: bool,
         /// Extra automatic attempts per turn: a number, or 'auto' (3).
@@ -140,14 +141,15 @@ enum Command {
         /// decision model instead (GRAFFY_DECIDER_URL, GRAFFY_DECIDER_MODEL,
         /// GRAFFY_DECIDER_API_KEY, GRAFFY_ROUTER_MIN_CONFIDENCE) — your
         /// messages are sent to that endpoint. Start a message with `/chat `
-        /// to skip routing.
+        /// to skip routing. `--route=embeddings` compares your message with graph metadata
+        /// at GRAFFY_EMBEDDING_URL using GRAFFY_EMBEDDING_MODEL and GRAFFY_ROUTER_MIN_SIMILARITY.
         #[arg(
             long,
             conflicts_with = "graph",
             num_args = 0..=1,
             require_equals = true,
             default_missing_value = "phrases",
-            value_parser = ["phrases", "decider", "graphify"]
+            value_parser = ["phrases", "decider", "graphify", "embeddings"]
         )]
         route: Option<String>,
     },
@@ -589,7 +591,7 @@ async fn open_store() -> anyhow::Result<Store> {
 
 fn build_invoker(offline: bool) -> (Arc<dyn ModelInvoker>, ModelProgress) {
     if offline {
-        println!("mode: OFFLINE ECHO — deterministic, no real model is consulted\n");
+        println!("mode: OFFLINE ECHO — drafting and review use deterministic replies\n");
         return (Arc::new(OfflineEcho), ModelProgress::default());
     }
     match RigInvoker::from_env() {
@@ -995,7 +997,7 @@ async fn chat(
     // Repeat how this chat was started so the printed command resumes it alike.
     let resume_flags = match (&graph, route_mode.as_deref()) {
         (Some(pinned), _) => format!(" --graph \"{pinned}\""),
-        (None, Some(mode @ ("decider" | "graphify"))) => format!(" --route={mode}"),
+        (None, Some(mode @ ("decider" | "graphify" | "embeddings"))) => format!(" --route={mode}"),
         (None, Some(_)) => " --route".to_owned(),
         (None, None) => String::new(),
     };
@@ -2587,17 +2589,22 @@ struct ChatGraphs {
 }
 
 struct PromptRouter {
-    /// Present only in graphify mode. The inspector needs the current generated spec.
-    prompt_graph: Option<std::sync::Mutex<Option<GraphSpec>>>,
+    mode: RoutingMode,
     spec: GraphSpec,
     spec_text: String,
     candidates: Vec<graffy_core::route::RouteCandidate>,
     /// Opted-in specs by graph id.
     specs: std::collections::HashMap<String, (GraphSpec, String)>,
-    /// `Some`: a decision model chooses (`--route=decider`).
-    decider: Option<graffy_core::route::DeciderRouting>,
     /// Tool planes are connected on first use and reused for the chat.
     tools: tokio::sync::Mutex<std::collections::HashMap<String, Option<Arc<dyn ToolInvoker>>>>,
+}
+
+enum RoutingMode {
+    Phrases,
+    Decider(graffy_core::route::DeciderRouting),
+    /// The inspector needs the most recent generated spec.
+    Graphify(std::sync::Mutex<Option<Box<GraphSpec>>>),
+    Embeddings(Arc<embedding_router::EmbeddingRouter>),
 }
 
 impl ChatGraphs {
@@ -2620,10 +2627,6 @@ impl ChatGraphs {
                 floor,
                 router: None,
             });
-        };
-        let decider = match mode {
-            "decider" => Some(decider_from_env(model_progress.clone())?),
-            _ => None,
         };
         let spec_text = resolve_spec("graffy.builtin.router").await?;
         let spec = GraphSpec::from_toml_str(&spec_text)?;
@@ -2648,15 +2651,26 @@ impl ChatGraphs {
             });
             specs.insert(candidate.graph.id.clone(), (candidate, record.spec_toml));
         }
+        let mode = match mode {
+            "decider" => RoutingMode::Decider(decider_from_env(model_progress.clone())?),
+            "graphify" => RoutingMode::Graphify(Default::default()),
+            "embeddings" => {
+                RoutingMode::Embeddings(Arc::new(embedding_router::EmbeddingRouter::new(
+                    &floor.spec.graph,
+                    specs.values().map(|(spec, _)| &spec.graph),
+                    model_progress.clone(),
+                )?))
+            }
+            _ => RoutingMode::Phrases,
+        };
         Ok(Self {
             floor,
             router: Some(PromptRouter {
-                prompt_graph: (mode == "graphify").then(Default::default),
+                mode,
                 spec,
                 spec_text,
                 candidates,
                 specs,
-                decider,
                 tools: Default::default(),
             }),
         })
@@ -2674,12 +2688,13 @@ impl ChatGraphs {
             .get(graph_id)
             .map(|(spec, _)| spec.clone())
             .or_else(|| {
-                router
-                    .prompt_graph
-                    .as_ref()?
+                let RoutingMode::Graphify(current) = &router.mode else {
+                    return None;
+                };
+                current
                     .lock()
                     .unwrap()
-                    .as_ref()
+                    .as_deref()
                     .filter(|spec| spec.graph.id == graph_id)
                     .cloned()
             })
@@ -2688,7 +2703,7 @@ impl ChatGraphs {
     /// One plain line naming what the router can choose from.
     fn describe(&self) -> String {
         match &self.router {
-            Some(router) if router.prompt_graph.is_some() =>
+            Some(router) if matches!(router.mode, RoutingMode::Graphify(_)) =>
                 "routing : phrase matching is on. When nothing matches, you can save the full prompt as a reusable graph and run it. /chat skips routing.".into(),
             Some(router) if router.candidates.is_empty() => {
                 "routing : on, but no registered graph declares route_on phrases — every message runs as plain conversation".into()
@@ -2700,16 +2715,17 @@ impl ChatGraphs {
                     .map(|c| format!("'{}'", c.name))
                     .collect::<Vec<_>>()
                     .join(", ");
-                match &router.decider {
+                match &router.mode {
                     // The prompt leaves this process: say where, up front.
-                    Some(routing) => format!(
+                    RoutingMode::Decider(routing) => format!(
                         "routing : on — a decision model at {} may choose {names}; picks below confidence {:.2} are not followed.\n\
                          routing : every routed message is SENT to {}. Start a message with /chat to keep it out of routing.",
                         routing.decider.endpoint(),
                         routing.min_confidence,
                         routing.decider.endpoint()
                     ),
-                    None => format!(
+                    RoutingMode::Embeddings(node) => node.disclosure(),
+                    _ => format!(
                         "routing : on — may choose {names}. Start a message with /chat to use plain conversation instead."
                     ),
                 }
@@ -2733,7 +2749,7 @@ impl ChatGraphs {
             return Ok(self.floor.clone());
         };
         let mut registry = graffy_core::exec::NodeRegistry::with_defaults();
-        let catalog = graffy_core::route::RouterNode {
+        let catalog = || graffy_core::route::RouterNode {
             candidates: router.candidates.clone(),
             floor: graffy_core::route::RouteCandidate {
                 graph_id: self.floor.spec.graph.id.clone(),
@@ -2742,20 +2758,25 @@ impl ChatGraphs {
                 route_when: "Ordinary conversation, or none of the other options clearly fits."
                     .into(),
             },
-            decider: router.decider.clone(),
+            decider: match &router.mode {
+                RoutingMode::Decider(d) => Some(d.clone()),
+                _ => None,
+            },
         };
         let approved = Arc::new(std::sync::OnceLock::new());
-        if router.prompt_graph.is_some() {
+        if let RoutingMode::Embeddings(node) = &router.mode {
+            registry.register("router", node.clone());
+        } else if matches!(router.mode, RoutingMode::Graphify(_)) {
             registry.register(
                 "router",
                 Arc::new(chat_graphify::GraphifyRouter {
-                    phrases: catalog,
+                    phrases: catalog(),
                     approvals: approvals.clone(),
                     approved: approved.clone(),
                 }),
             );
         } else {
-            registry.register("router", Arc::new(catalog));
+            registry.register("router", Arc::new(catalog()));
         }
         let executor = graffy_core::exec::Executor {
             registry,
@@ -2799,8 +2820,8 @@ impl ChatGraphs {
                 .await?
                 .register_graph_if_absent(&spec_text, "authored")
                 .await?;
-            if let Some(current) = &router.prompt_graph {
-                *current.lock().unwrap() = Some(spec.clone());
+            if let RoutingMode::Graphify(current) = &router.mode {
+                *current.lock().unwrap() = Some(Box::new(spec.clone()));
             }
             TurnGraph {
                 spec: spec.clone(),

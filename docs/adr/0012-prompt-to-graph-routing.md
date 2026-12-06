@@ -67,6 +67,27 @@ Repeated approvals reuse identical TOML. An occupied ID with different contents
 fails the turn and preserves the registered graph. The generated graph has no
 trigger phrases. The routing explanation gives its ID for explicit reuse.
 
+## Embedding router (optional, added 2026-12-05)
+
+`graffy chat --route=embeddings` sends the prompt and one text profile per
+eligible graph in a single OpenAI-compatible embeddings request. Profiles
+contain the name, description, tags, `route_when` and `route_on`. Explicit-only
+graphs and prior conversation history are excluded. Both chat interfaces
+disclose the endpoint, and `/chat` bypasses it for one turn.
+
+Graffy compares the returned vectors locally using cosine similarity. A unique
+closest graph at or above the configured minimum runs. Scores tied within
+1e-12, or a best score below the minimum, select the conversation floor.
+The endpoint, model and minimum are explicit choices. A malformed batch or a
+failed call stops routing. The graph budget covers the call.
+
+The router records each candidate's measured cosine similarity and the cutoff
+in dedicated journal fields. The model call records the reported model, token
+usage and request digest. Embedding the small catalog with the prompt keeps
+the vectors in the same model space for each decision. This first version
+re-embeds the eligible catalog on each routed turn. A persistent vector index
+would need to track both the graph text and the model used to encode it.
+
 ## Decision-model router (optional)
 
 Verified on 2026-11-15, not from memory:
@@ -134,5 +155,5 @@ human correction and keeps its boundary role.
 
 ## Not in scope here
 
-Embeddings/vector matching and turning mis-routes into Lessons (C4) remain
-later increments under issue #17.
+Learning from misroutes (C4) and changing the default routing policy remain
+open under issue #17.

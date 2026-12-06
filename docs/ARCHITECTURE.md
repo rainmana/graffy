@@ -53,6 +53,9 @@ A new chat starts on Default Conversation unless the user pins a graph with
 - With `--route=graphify`, a phrase miss offers an interactive choice to save
   the message as graph instructions and run the graph. The router journals the
   choice, and the registry validates and stores the approved spec.
+- With `--route=embeddings`, the router embeds the message and eligible graphs’
+  routing metadata together. A unique closest graph meeting the configured
+  cosine similarity runs. Ties and weak matches select Default Conversation.
 - With `--route=decider`, the router asks the configured decision model. A
   valid choice below the configured confidence threshold selects Default
   Conversation. A failed request or unusable answer fails the turn.
