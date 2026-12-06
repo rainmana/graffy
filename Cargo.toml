@@ -106,6 +106,9 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+reqwest.workspace = true
+
 [profile.release]
 lto = "thin"
 strip = "symbols"

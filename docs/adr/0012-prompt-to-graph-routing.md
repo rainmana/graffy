@@ -19,8 +19,9 @@ point now enables phrase routing by default (see below).
 `graffy-providers/src/decider.rs`, `route_when` criteria in graph specs, and
 the decider fields on the `graph_routing` event. One live three-message check
 against hosted Jev routed as expected; that is a wiring check, not an accuracy
-evaluation. A local Strands Decider server has **not** been run against it —
-only its published schema was read.
+evaluation. On 2026-12-05, the same adapter routed a chat turn through a
+local Strands Decider on CPU. Graffy followed its pick at threshold 0 and
+used the conversation floor at 0.95. [Local check and tested revisions](../decider.md#repeat-the-local-compatibility-check)
 **Added 2026-12-05:** `graffy chat --route=graphify` lets the human choose to
 create a reusable local graph when no trigger phrase matches.
 
