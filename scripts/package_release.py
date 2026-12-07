@@ -39,7 +39,13 @@ def smoke(archive, version):
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "TERM": "xterm-256color"}
 
         def run(*args):
-            return subprocess.check_output(args, cwd=root, env=env, text=True, timeout=150)
+            result = subprocess.run(args, cwd=root, env=env, stdout=subprocess.PIPE,
+                                    text=True, errors="replace", timeout=150)
+            if result.returncode:
+                # The PTY driver writes its terminal transcript to stdout.
+                print(result.stdout, file=sys.stderr)
+                result.check_returncode()
+            return result.stdout
 
         if run(binary, "--version").strip() != f"graffy {version}":
             raise RuntimeError(f"{archive} should contain graffy {version}")
