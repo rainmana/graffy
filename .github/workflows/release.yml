@@ -67,6 +67,7 @@ jobs:
         if: failure() && contains(matrix.target, 'musl')
         shell: bash
         run: |
+          sudo apt-get install -y gdb
           export GRAFFY_HOME="$(mktemp -d)"
           export TERM=xterm-256color
           export DEBUGINFOD_URLS=""
