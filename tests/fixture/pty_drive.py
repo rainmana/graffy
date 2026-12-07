@@ -10,6 +10,7 @@ stdin/stdout/stderr and plays a script against it.
 Steps, in order:
     expect=TEXT   wait until TEXT appears in the output after the last match
     send=TEXT     type TEXT (include the newline yourself)
+    secret=TEXT   type a test credential once terminal echo is off, then Enter
     approve       wait for the next displayed approval code and enter it
     interrupt     press Ctrl-C
 
@@ -65,6 +66,16 @@ def main() -> int:
         kind, _, text = step.partition("=")
         if kind == "send":
             os.write(terminal, text.encode())
+        elif kind == "secret":
+            deadline = time.monotonic() + timeout
+            while termios.tcgetattr(terminal)[3] & termios.ECHO:
+                if time.monotonic() >= deadline:
+                    failure = "terminal echo still enabled at credential prompt"
+                    break
+                time.sleep(0.01)
+            if failure:
+                break
+            os.write(terminal, text.encode() + b"\r")
         elif kind == "approve":
             prompt = rb"To approve, type ([0-9A-HJKMNP-TV-Z]{6}) and press Enter\."
             deadline = time.monotonic() + timeout

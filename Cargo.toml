@@ -97,6 +97,8 @@ anyhow.workspace = true
 async-trait.workspace = true
 clap.workspace = true
 directories.workspace = true
+rpassword = "7.5"
+tempfile = "3.27"
 serde_json.workspace = true
 serde.workspace = true
 # Async runtime at the root from day one (ADR-0001): the Ratatui event loop

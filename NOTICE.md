@@ -19,6 +19,8 @@ dependency); every other package offers a permissive license.
 | Clear-Thought MCP server lineage (waldzellai et al.) | MIT | Catalog of reasoning patterns (sequential thinking, mental models, decision frameworks, OODA, collaborative reasoning…) reimplemented as graffy graph templates. |
 | [LangConfig](https://github.com/LangConfig/langconfig) | MIT | Design reference: node-type taxonomy, portable workflow configs, live execution + replay UX, seeded template library. |
 | [unicode-segmentation](https://github.com/unicode-rs/unicode-segmentation) | MIT OR Apache-2.0 | Grapheme-cluster boundaries for the chat composer (`graffy-tui`); already in the tree through ratatui at the same version. |
+| [rpassword](https://crates.io/crates/rpassword) and [rtoolbox](https://crates.io/crates/rtoolbox) | Apache-2.0 | Reads session credentials from the terminal with echo disabled. |
+| [tempfile](https://crates.io/crates/tempfile) | MIT OR Apache-2.0 | Atomically replaces the saved model profile. |
 | [reqwest](https://github.com/seanmonstar/reqwest) | MIT OR Apache-2.0 | Direct HTTP client for the decision-model router (`graffy-providers`); already in the tree through rig-core at the same version. |
 | TypeSafe AI "System One" API (Jev) and [Strands Decider](https://github.com/strands-labs/strands-decider) (Apache-2.0) | — | Wire shape only (`POST /v1/systemone`): graffy's adapter is written against their published request/response schemas. No code is vendored and neither is bundled; the user points graffy at a service they run or subscribe to. |
 

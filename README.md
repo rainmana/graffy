@@ -82,7 +82,7 @@ Rust stable is the only build prerequisite. Protobuf compilation uses the pure-R
 ```console
 $ git clone https://github.com/rainmana/graffy
 $ cd graffy
-$ cargo install --path .
+$ cargo install --locked --path .
 ```
 
 Or build the whole workspace without installing:
@@ -90,6 +90,14 @@ Or build the whole workspace without installing:
 ```console
 $ cargo build --workspace
 ```
+
+### Open your first chat
+
+In a **source build**, run `graffy` in your terminal. On first launch, choose a provider and enter a model ID from your provider account or from `ollama list`. Graffy opens chat with that model. Type a message and press Enter. Type `/quit` to leave. For a tour without a model, choose `demo` at the provider prompt.
+
+Graffy saves the provider and model in `model-profile.json` in the Graffy data directory (normally `~/.graffy`). For a hosted provider, Graffy uses its API key from your environment or asks you to enter it privately for this process. A new process asks again unless you export the key. Run `graffy setup` to change your choice and open chat. The demo lasts one session.
+
+Existing `GRAFFY_MODEL_*` settings skip first-run setup and override the saved model per tier. For scripts or redirected input, use a saved profile or set the model and credential environment variables. See [Live model configuration](#live-model-configuration).
 
 ### Initialize and run without a model
 
@@ -208,7 +216,7 @@ In all modes, a confirmed routing correction for the exact prompt takes preceden
 
 ## Live model configuration
 
-graffy binds graph-level capability tiers to provider/model pairs through environment variables. It does not hardcode model names.
+The setup choice supplies one default model for the built-in `fast`, `balanced`, and `frontier` tiers. Set an environment variable to choose a different model for a specific tier or to configure a custom tier.
 
 ```text
 GRAFFY_MODEL_FAST=provider:model
@@ -310,6 +318,7 @@ Global option: `-v` enables debug logs and `-vv` enables trace logs. Without it,
 | --- | --- | --- |
 | `graffy` | Opens chat with phrase routing, using the full-screen composer in a terminal | — |
 | `graffy tui` | Opens the journal browser | — |
+| `graffy setup` | Chooses a default model and opens chat, or starts a one-session echo demo | — |
 | `graffy init` | Creates the graffy home, run directory, database, and built-in graph records | — |
 | `graffy doctor` | Shows version, data paths, store counts, tier bindings, and credential presence | — |
 | `graffy run <SPEC> --prompt <TEXT>` | Runs a TOML path or registered graph ID | `--offline`, `--tui`, `--journal <PATH>`, `--retry <N|auto>`, `--session <ID>`, `--correction` |
