@@ -59,9 +59,21 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} --bin graffy
         env:
+          CARGO_PROFILE_RELEASE_STRIP: none
           CC: ${{ contains(matrix.target, 'musl') && 'musl-gcc' || 'cc' }}
       - name: Package and test the extracted archive
         run: python3 scripts/package_release.py "target/${{ matrix.target }}/release/graffy" "$GRAFFY_VERSION" "${{ matrix.target }}"
+      - name: Diagnose Linux terminal startup on failure
+        if: failure() && contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          export GRAFFY_HOME="$(mktemp -d)"
+          export TERM=xterm-256color
+          export DEBUGINFOD_URLS=""
+          python3 tests/fixture/pty_drive.py 45 gdb -q -nx --batch \
+            -ex 'set disable-randomization off' -ex run -ex bt -ex 'echo Finished debugging\n' \
+            --args "target/${{ matrix.target }}/release/graffy" --- \
+            'expect=Provider:' $'send=demo\r' 'expect=Finished debugging'
       - uses: actions/upload-artifact@v4
         with:
           name: graffy-${{ matrix.target }}
