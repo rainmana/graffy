@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.8 — first-run setup, grounded chat, and session memory
+
+- Run `graffy` from a fresh terminal to choose a provider and model or try an
+  offline demo. `graffy setup` reopens the wizard. A hosted API key entered
+  at the prompt lasts for the current process. The saved profile holds the
+  provider and model, and individual tier environment settings take precedence.
+- Chat and run display progress while waiting for a live model to draft or
+  review an answer. The draft stays private until the graph releases it.
 
 - Plain chat and run show a fresh six-character approval code with each
   payload. A `y` typed while waiting for the model can no longer release
@@ -74,23 +81,10 @@
   provider fails loudly and releases nothing, and a loopback stub exercises the
   live acceptance check. The hosted test passed against Venice. See
   `docs/live-smoke.md` for the recorded result and the separate Ollama check.
-- **Context policy for long conversations (issue #30, ADR-0014):** a continued
-  turn no longer carries an unbounded history. Before the turn starts, graffy
-  measures the request plus the session's visible history in UTF-8 bytes. Over
-  the limit, it sends the opening human turn and as many of the most recent turns
-  as fit, and discloses the omission to you (`warning: context policy: …`, or a
-  notice line in the chat TUI), to the model (a `[context policy]` line where the
-  turns are missing) and in the journal. If the request and the opening turn
-  cannot fit, the turn is refused before any model call. The limit is
-  `GRAFFY_CONTEXT_MAX_BYTES` when set; otherwise the graph's token budget divided
-  by its model-calling nodes (100,000 bytes for the built-in conversation graph).
-  `graffy doctor` reports the setting. This is a stop-gap: bytes rather than
-  tokens, no summarizing, and mid-conversation constraints can be omitted (with
-  the disclosure) once a session outgrows the limit. **Behaviour change:** a
-  session whose history exceeded the derived limit but still fit a real
-  tokenizer's count is now trimmed and says so; set `GRAFFY_CONTEXT_MAX_BYTES` to
-  choose the limit yourself. Exact-fit selections use the byte length of the
-  notice for the turns actually omitted.
+- Continued turns measure the request and visible history in UTF-8 bytes.
+  `graffy doctor` reports the configured limits. When history needs to be
+  compacted, the turn records the outcome in the journal and explains any
+  refusal before drafting.
 - **Chat approvals (issue #35):** in plain `graffy chat`, a line typed after an
   approval prompt was abandoned (Ctrl-C or a deadline ended the turn) is now the
   next chat message. Before, a leftover reader thread from the abandoned prompt
@@ -104,8 +98,7 @@
   is wrapped cluster by cluster so the cursor is drawn where the next keystroke
   lands.
 - **Decider setup:** `docs/decider.md` is a step-by-step guide for hosted Jev and a
-  local Strands Decider server (the latter taken from its own documentation and
-  not yet run against graffy). `graffy doctor` now reports whether the
+  local Strands Decider server. `graffy doctor` now reports whether the
   decision-model router's settings are usable and where messages would be sent,
   without contacting the endpoint.
 

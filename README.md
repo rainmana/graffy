@@ -19,7 +19,7 @@ Every prompt, chat message, imported skill, tool call, and approval runs through
 [![TUI: Ratatui](https://img.shields.io/badge/TUI-ratatui-8A2BE2)](https://ratatui.rs)
 [![MCW Framework](https://img.shields.io/badge/built_on-MCW_Framework-0891b2)](https://github.com/rainmana/mcw-framework)
 
-*Pre-alpha (source-tree version `0.1.0-alpha.7`; tagged releases may trail it). The graph runtime, journals, terminal chat, prompt routing, TUI, providers, MCP facades, graphification, persistence, retries, and metrics work; several larger MCW, memory, agent, and evaluation features remain in development.*
+*Pre-alpha (source-tree version `0.1.0-alpha.8`; tagged releases may trail it). The graph runtime, journals, terminal chat, prompt routing, TUI, providers, MCP facades, graphification, persistence, retries, and metrics work; several larger MCW, memory, agent, and evaluation features remain in development.*
 
 </div>
 
@@ -93,7 +93,7 @@ $ cargo build --workspace
 
 ### Open your first chat
 
-In a **source build**, run `graffy` in your terminal. On first launch, choose a provider and enter a model ID from your provider account or from `ollama list`. Graffy opens chat with that model. Type a message and press Enter. Type `/quit` to leave. For a tour without a model, choose `demo` at the provider prompt.
+With alpha.8 or a current source build, run `graffy` in your terminal. Check your installed version with `graffy --version`. On first launch, choose a provider and enter a model ID from your provider account or from `ollama list`. Graffy opens chat with that model. Type a message and press Enter. Type `/quit` to leave. For a tour without a model, choose `demo` at the provider prompt.
 
 Graffy saves the provider and model in `model-profile.json` in the Graffy data directory (normally `~/.graffy`). For a hosted provider, Graffy uses its API key from your environment or asks you to enter it privately for this process. A new process asks again unless you export the key. Run `graffy setup` to change your choice and open chat. The demo lasts one session.
 

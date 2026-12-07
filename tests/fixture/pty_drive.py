@@ -5,7 +5,7 @@ graffy only reads approvals from stdin when stdin is a terminal, so a pipe
 cannot reach that path. This runs the command with a real (pseudo) terminal on
 stdin/stdout/stderr and plays a script against it.
 
-    pty_drive.py <timeout-seconds> <command> [args...] --- <step>...
+    pty_drive.py [--check-exit] <timeout-seconds> <command> [args...] --- <step>...
 
 Steps, in order:
     expect=TEXT   wait until TEXT appears in the output after the last match
@@ -14,6 +14,7 @@ Steps, in order:
     approve       wait for the next displayed approval code and enter it
     interrupt     press Ctrl-C
 
+With --check-exit the command must also exit successfully.
 Exit status: 0 when every step ran and the command then exited; 1 when a step
 timed out (the missing text is named on stderr). The terminal transcript is
 written to stdout either way. Standard library only; Unix only.
@@ -32,9 +33,13 @@ import time
 
 
 def main() -> int:
-    timeout = float(sys.argv[1])
-    split = sys.argv.index("---")
-    command, steps = sys.argv[2:split], sys.argv[split + 1 :]
+    args = sys.argv[1:]
+    check_exit = args[0] == "--check-exit"
+    if check_exit:
+        args = args[1:]
+    timeout = float(args[0])
+    split = args.index("---")
+    command, steps = args[1:split], args[split + 1 :]
 
     pid, terminal = pty.fork()
     if pid == 0:
@@ -62,6 +67,7 @@ def main() -> int:
         return bool(chunk)
 
     failure = None
+    exit_code = 0
     for step in steps:
         kind, _, text = step.partition("=")
         if kind == "send":
@@ -108,12 +114,14 @@ def main() -> int:
         while read_some(deadline):
             pass
         # The terminal hangs up a moment before the exit status is ready.
-        finished, _ = os.waitpid(pid, os.WNOHANG)
+        finished, status = os.waitpid(pid, os.WNOHANG)
         while finished == 0 and time.monotonic() < deadline:
             time.sleep(0.01)
-            finished, _ = os.waitpid(pid, os.WNOHANG)
+            finished, status = os.waitpid(pid, os.WNOHANG)
         if finished == 0:
             failure = f"command still running {timeout:g}s after the last step"
+        elif check_exit:
+            exit_code = os.waitstatus_to_exitcode(status)
     if failure is not None:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -125,6 +133,9 @@ def main() -> int:
     sys.stdout.flush()
     if failure is not None:
         sys.stderr.write(f"pty_drive: {failure}\n")
+        return 1
+    if exit_code:
+        sys.stderr.write(f"pty_drive: command exited with status {exit_code}\n")
         return 1
     return 0
 
