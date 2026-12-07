@@ -5,7 +5,7 @@ graffy only reads approvals from stdin when stdin is a terminal, so a pipe
 cannot reach that path. This runs the command with a real (pseudo) terminal on
 stdin/stdout/stderr and plays a script against it.
 
-    pty_drive.py <timeout-seconds> <command> [args...] --- <step>...
+    pty_drive.py [--check-exit] <timeout-seconds> <command> [args...] --- <step>...
 
 Steps, in order:
     expect=TEXT   wait until TEXT appears in the output after the last match
@@ -14,11 +14,13 @@ Steps, in order:
     approve       wait for the next displayed approval code and enter it
     interrupt     press Ctrl-C
 
+With --check-exit the command must also exit successfully.
 Exit status: 0 when every step ran and the command then exited; 1 when a step
 timed out (the missing text is named on stderr). The terminal transcript is
 written to stdout either way. Standard library only; Unix only.
 """
 
+import errno
 import fcntl
 import os
 import pty
@@ -32,9 +34,13 @@ import time
 
 
 def main() -> int:
-    timeout = float(sys.argv[1])
-    split = sys.argv.index("---")
-    command, steps = sys.argv[2:split], sys.argv[split + 1 :]
+    args = sys.argv[1:]
+    check_exit = args[0] == "--check-exit"
+    if check_exit:
+        args = args[1:]
+    timeout = float(args[0])
+    split = args.index("---")
+    command, steps = args[1:split], args[split + 1 :]
 
     pid, terminal = pty.fork()
     if pid == 0:
@@ -45,9 +51,11 @@ def main() -> int:
     seen = b""
     cursor = 0  # output before this was already matched by an earlier expect
 
+    hung_up = False
+
     def read_some(deadline: float) -> bool:
         """Append available output to `seen`. False at timeout or hang-up."""
-        nonlocal seen
+        nonlocal seen, hung_up
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
@@ -56,12 +64,16 @@ def main() -> int:
             return False
         try:
             chunk = os.read(terminal, 4096)
-        except OSError:  # Linux reports the child's exit as EIO
-            return False
+        except OSError as error:  # Linux reports a PTY hangup as EIO.
+            if error.errno != errno.EIO:
+                raise
+            chunk = b""
+        hung_up = not chunk
         seen += chunk
         return bool(chunk)
 
     failure = None
+    exit_code = 0
     for step in steps:
         kind, _, text = step.partition("=")
         if kind == "send":
@@ -94,7 +106,8 @@ def main() -> int:
             deadline = time.monotonic() + timeout
             while wanted not in seen[cursor:]:
                 if not read_some(deadline):
-                    failure = f"timed out after {timeout:g}s waiting for {text!r}"
+                    reason = "terminal closed" if hung_up else f"timed out after {timeout:g}s"
+                    failure = f"{reason} waiting for {text!r}"
                     break
             if failure:
                 break
@@ -108,16 +121,22 @@ def main() -> int:
         while read_some(deadline):
             pass
         # The terminal hangs up a moment before the exit status is ready.
-        finished, _ = os.waitpid(pid, os.WNOHANG)
+        finished, status = os.waitpid(pid, os.WNOHANG)
         while finished == 0 and time.monotonic() < deadline:
             time.sleep(0.01)
-            finished, _ = os.waitpid(pid, os.WNOHANG)
+            finished, status = os.waitpid(pid, os.WNOHANG)
         if finished == 0:
             failure = f"command still running {timeout:g}s after the last step"
+        elif check_exit:
+            exit_code = os.waitstatus_to_exitcode(status)
     if failure is not None:
         try:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            finished, status = os.waitpid(pid, os.WNOHANG)
+            if not finished:
+                os.kill(pid, signal.SIGKILL)
+                _, status = os.waitpid(pid, 0)
+            elif hung_up:
+                failure += f" (child exit status {os.waitstatus_to_exitcode(status)})"
         except (ProcessLookupError, ChildProcessError):
             pass
 
@@ -125,6 +144,9 @@ def main() -> int:
     sys.stdout.flush()
     if failure is not None:
         sys.stderr.write(f"pty_drive: {failure}\n")
+        return 1
+    if exit_code:
+        sys.stderr.write(f"pty_drive: command exited with status {exit_code}\n")
         return 1
     return 0
 

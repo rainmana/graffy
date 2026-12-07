@@ -5,6 +5,12 @@
 name: Release
 
 on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - .github/workflows/release.yml
+      - scripts/package_release.py
+      - tests/fixture/pty_drive.py
   push:
     tags: ["v*"]
 
@@ -16,6 +22,7 @@ env:
 
 jobs:
   checks:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -40,42 +47,30 @@ jobs:
       - name: Install musl toolchain
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Read candidate version and verify release tag
+        shell: bash
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -er '.packages[] | select(.name == "graffy").version')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected tag v$version for this workspace, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "GRAFFY_VERSION=$version" >> "$GITHUB_ENV"
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} --bin graffy
         env:
           CC: ${{ contains(matrix.target, 'musl') && 'musl-gcc' || 'cc' }}
-      - name: Smoke test the built binary
-        shell: bash
-        run: |
-          binary="./target/${{ matrix.target }}/release/graffy"
-          test "$("$binary" --version)" = "graffy ${GITHUB_REF_NAME#v}"
-          export GRAFFY_HOME="$(mktemp -d)"
-          "$binary" init
-          "$binary" run graffy.builtin.conversation --prompt "release smoke test" --offline
-          "$binary" metrics --json
-      - name: Package
-        run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/graffy" dist/
-          cp LICENSE NOTICE.md README.md dist/
-          python3 - <<'PY'
-          import os, pathlib, tarfile
-          archive = f"graffy-{os.environ['GITHUB_REF_NAME']}-${{ matrix.target }}.tar.gz"
-          def normalize(info):
-              info.uid = info.gid = 0
-              info.uname = info.gname = ""
-              return info
-          with tarfile.open(archive, "w:gz") as output:
-              for path in sorted(pathlib.Path("dist").iterdir()):
-                  output.add(path, arcname=path.name, filter=normalize)
-          PY
+      - name: Package and test the extracted archive
+        run: python3 scripts/package_release.py "target/${{ matrix.target }}/release/graffy" "$GRAFFY_VERSION" "${{ matrix.target }}"
       - uses: actions/upload-artifact@v4
         with:
           name: graffy-${{ matrix.target }}
           path: graffy-*.tar.gz
+          if-no-files-found: error
 
   publish:
     name: publish release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [checks, build]
     permissions:
       contents: write

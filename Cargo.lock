@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "graffy"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1050,14 +1050,14 @@ dependencies = [
 
 [[package]]
 name = "graffy-agents"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "rigs",
 ]
 
 [[package]]
 name = "graffy-core"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "async-trait",
  "graffy-proto",
@@ -1073,11 +1073,11 @@ dependencies = [
 
 [[package]]
 name = "graffy-evals"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 
 [[package]]
 name = "graffy-graphs"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "async-trait",
  "graffy-core",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "graffy-mcp"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "async-trait",
  "graffy-core",
@@ -1102,14 +1102,14 @@ dependencies = [
 
 [[package]]
 name = "graffy-mcw"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "graffy-proto",
 ]
 
 [[package]]
 name = "graffy-memory"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "graffy-core",
  "graffy-graphs",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "graffy-proto"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "prost",
  "prost-build",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "graffy-providers"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "graffy-tui"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1680,9 +1680,9 @@ dependencies = [
 
 [[package]]
 name = "libsql"
-version = "0.9.30"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30fe980ac5693ed1f3db490559fb578885e913a018df64af8a1a46e1959a78df"
+checksum = "d6bca1704194048f0f0bbc8a8e05ba85c0c67628b03bd59346dd2fdd946a1588"
 dependencies = [
  "async-trait",
  "bitflags 2.13.1",
@@ -1696,9 +1696,9 @@ dependencies = [
 
 [[package]]
 name = "libsql-ffi"
-version = "0.9.30"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0be1da6f123ceb2cd23f469883415cab9ee963286a85d61e22afb8b12e15e681"
+checksum = "f232292810b6298d17466b59bf8077d075fb016d89c281ca9dc968ea4a3b9d03"
 dependencies = [
  "bindgen",
  "cc",
@@ -1708,9 +1708,9 @@ dependencies = [
 
 [[package]]
 name = "libsql-sys"
-version = "0.9.30"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90725458cc4461bc82f8f7983e80b002ea4f64b5184e1462f252d0dd74b122f5"
+checksum = "cf4a7f2d76f49442c273a892a574a272b8b35f4bf0b1b25a475f2cc95885fe0f"
 dependencies = [
  "bytes",
  "libsql-ffi",
