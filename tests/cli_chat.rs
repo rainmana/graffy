@@ -424,6 +424,52 @@ fn a_line_typed_after_an_approval_deadline_is_the_next_chat_message() {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_queued_yes_cannot_release_a_draft_before_the_payload_is_shown() {
+    let h = Sandbox::new();
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/pty_drive.py");
+    let result = support::command("python3")
+        .env("GRAFFY_HOME", &h.0)
+        .env_remove("GRAFFY_DATA_DIR")
+        .env_remove("GRAFFY_RESEARCH_TOOL")
+        .args([
+            driver,
+            "15",
+            env!("CARGO_BIN_EXE_graffy"),
+            "chat",
+            "--offline",
+            "--graph",
+            GATED,
+            "---",
+        ])
+        .args([
+            "expect=you> ",
+            "send=First request\nyes\n",
+            "expect=Still waiting for this decision.",
+            "send=n\n",
+            "expect=you> ",
+            "send=Second request\ny\n",
+            "expect=Still waiting for this decision.",
+            "approve",
+            "expect==== reviewed response ====",
+            "expect=you> ",
+            "send=/quit\n",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        err(&result),
+        out(&result)
+    );
+    let runs = h.runs();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(delivered(&runs[0].1), 0);
+    assert_eq!(delivered(&runs[1].1), 1);
+}
+
+#[cfg(unix)]
 fn check_abandoned_approval(
     h: &Sandbox,
     graph: &str,
@@ -450,7 +496,7 @@ fn check_abandoned_approval(
             // gate that was abandoned. Before the fix this line vanished.
             "send=SECOND-MESSAGE\n",
             "expect=approval required at node 'release'",
-            "send=y\n",
+            "approve",
             "expect==== reviewed response ====",
             "expect=you> ",
             "send=/quit\n",
@@ -492,7 +538,13 @@ fn check_abandoned_approval(
     // The next line ran as its own turn, and only the answer typed at that
     // turn's own gate released it.
     assert_eq!(prompt(&runs[1].1).as_deref(), Some("SECOND-MESSAGE"));
-    assert_eq!(decisions(&runs[1].1), ["y"]);
+    let recorded = decisions(&runs[1].1);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].len(), 6);
+    assert!(out(&o).contains(&format!(
+        "To approve, type {} and press Enter.",
+        recorded[0]
+    )));
     assert_eq!(delivered(&runs[1].1), 1);
     assert_eq!(runs[0].0.session_id, runs[1].0.session_id);
     let inputs = draft_inputs(&runs[1].1);
@@ -620,15 +672,13 @@ fn graphify_routing_saves_and_runs_only_the_approved_prompt() {
         .args([
             "expect=you> ",
             &format!("send={prompt}\n"),
-            "expect=[y]es approves",
-            "send=yes\n",
+            "approve",
             "expect=you> ",
             &format!("send={prompt}\n"),
-            "expect=[y]es approves",
-            "send=y\n",
+            "approve",
             "expect=you> ",
             "send=Decline this one\n",
-            "expect=[y]es approves",
+            "expect=and press Enter.",
             "send=n\n",
             "expect=you> ",
             "send=help me decide, step by step\n",
@@ -638,7 +688,7 @@ fn graphify_routing_saves_and_runs_only_the_approved_prompt() {
             "send=/chat hello\n",
             "expect=you> ",
             "send=Cancel this one\n",
-            "expect=[y]es approves",
+            "expect=and press Enter.",
             "interrupt",
             "expect=you> ",
             "send=/quit\n",

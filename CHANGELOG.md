@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Plain chat and run show a fresh six-character approval code with each
+  payload. A `y` typed while waiting for the model can no longer release
+  the answer, authorize a tool, or accept creation of a graph.
+
 - Continued conversations now run a local compaction graph under context
   pressure. It preserves corrections and falsification conditions, verifies
   every visible contribution, and records a receipt for success or refusal (#30).

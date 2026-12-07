@@ -2613,9 +2613,8 @@ async fn doctor() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Plain-terminal approval parity (accessibility: every TUI capability has a
-/// non-TUI equivalent). Asks on stdin; empty input / EOF REJECTS, so piped or
-/// headless runs can never rubber-stamp a release gate.
+/// Plain release, tool and graph-creation approvals share this reader.
+/// A general-purpose chat line must not be able to approve an unseen payload.
 struct CliApprovalHandler {
     input: input::Lines,
 }
@@ -2632,22 +2631,40 @@ impl ApprovalHandler for CliApprovalHandler {
 
     async fn resolve(&self, node_id: &str, question: &str) -> ApprovalOutcome {
         use std::io::Write;
+        // The suffix comes from the random part of a fresh ULID, including
+        // when two gates show the same payload. It is a type-ahead safeguard.
+        let stamp = ulid_like_stamp();
+        let code = &stamp[stamp.len() - 6..];
+        let choices = format!("To approve, type {code} and press Enter. Type n to reject.");
         {
-            let stdout = std::io::stdout();
-            let mut output = stdout.lock();
-            if writeln!(output, "\napproval required at node '{node_id}': {question}\n[y]es approves; other input rejects. Edits must be submitted as a new correction turn.")
-                .and_then(|()| output.flush()).is_err() { return ApprovalOutcome::Abandoned; }
+            let mut output = std::io::stdout().lock();
+            if writeln!(output, "\napproval required at node '{node_id}': {question}\n{choices} Edits require a new correction turn.")
+                .and_then(|()| output.flush()).is_err() {
+                return ApprovalOutcome::Abandoned;
+            }
         }
-        // If the turn is cancelled this wait is dropped. The shared reader then
-        // hands the next line to whoever asks next; it cannot decide this gate.
-        let Ok(Some(line)) = self.input.next().await else {
-            return ApprovalOutcome::Abandoned; // end of input or a read error
-        };
-        let observed = line.trim_end_matches(['\r', '\n']).to_owned();
-        if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-            ApprovalOutcome::ApprovedInput(observed)
-        } else {
-            ApprovalOutcome::RejectedInput(observed)
+        loop {
+            let Ok(Some(line)) = self.input.next().await else {
+                return ApprovalOutcome::Abandoned;
+            };
+            let observed = line.trim_end_matches(['\r', '\n']);
+            let answer = observed.trim();
+            if answer.eq_ignore_ascii_case(code) {
+                return ApprovalOutcome::ApprovedInput(observed.to_owned());
+            }
+            // A queued or habitual yes cannot approve. Leave the gate open
+            // so the user can still act on the payload they have now seen.
+            let plain_yes = answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes");
+            if !plain_yes || !std::io::stdin().is_terminal() {
+                return ApprovalOutcome::RejectedInput(observed.to_owned());
+            }
+            let mut output = std::io::stdout().lock();
+            if writeln!(output, "Still waiting for this decision. {choices}")
+                .and_then(|()| output.flush())
+                .is_err()
+            {
+                return ApprovalOutcome::Abandoned;
+            }
         }
     }
 }
