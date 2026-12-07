@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Continued conversations now run a local compaction graph under context
+  pressure. It preserves corrections and falsification conditions, verifies
+  every visible contribution, and records a receipt for success or refusal (#30).
+
 - Set `GRAFFY_CONTEXT_MAX_BYTES_<TIER>` to bound continued history for
   individual model tiers. Graffy uses the smallest applicable limit for the
   selected graph, including possible review escalations (#30).

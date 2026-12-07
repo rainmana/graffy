@@ -1169,19 +1169,72 @@ fn draft_inputs(events: &[wire::RunEvent]) -> Vec<String> {
 }
 
 #[test]
-fn a_long_chat_sends_a_bounded_disclosed_history_and_keeps_the_opening_constraint() {
+fn a_long_chat_sends_verified_compact_history_and_records_its_source_receipts() {
     const LIMIT: usize = 2000;
     let h = Sandbox::new();
     // The offline echo repeats its whole input, so every answer is longer
     // than the last: without a policy this chat's input grows without bound.
     let mut input = String::from("RULE-OPAL: answer in metric units only\n");
-    for n in 0..9 {
+    for n in 0..4 {
         input.push_str(&format!("filler question {n}\n"));
     }
     let o = h.chat_env(&[], &input, &[("GRAFFY_CONTEXT_MAX_BYTES", "2000")]);
     assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
     let runs = h.runs();
-    assert_eq!(runs.len(), 10, "every turn still runs and releases");
+    let (compactions, runs): (Vec<_>, Vec<_>) = runs
+        .into_iter()
+        .partition(|(m, _)| m.run_kind == wire::RunKind::Compaction as i32);
+    assert_eq!(runs.len(), 5, "every message ran and released");
+    assert_eq!(compactions.len(), 1);
+    let (control, frames) = &compactions[0];
+    let receipt = frames
+        .iter()
+        .find_map(|f| match &f.event {
+            Some(Event::ConversationCompaction(r)) => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert!(receipt.preserved && receipt.rendered_bytes <= LIMIT as u64);
+    assert_eq!(receipt.units.len(), 8);
+    assert!(
+        frames
+            .iter()
+            .all(|f| !matches!(f.event, Some(Event::ModelCall(_) | Event::BoundaryEvent(_))))
+    );
+    let dictionary: std::collections::HashMap<_, _> = receipt
+        .legend
+        .split('\n')
+        .skip(1)
+        .map(|line| line.split_once('=').unwrap())
+        .collect();
+    assert!(!dictionary.is_empty());
+    for unit in &receipt.units {
+        assert_eq!(unit.source_refs.len(), 1);
+        let original = runs
+            .iter()
+            .flat_map(|(_, events)| events)
+            .find(|e| unit.source_refs[0] == format!("journal://{}/{}", e.run_id, e.seq))
+            .unwrap();
+        let Some(Event::IuRecorded(iu)) = &original.event else {
+            panic!("expected a source IU")
+        };
+        assert_eq!(unit.source_iu_ids, [iu.id.as_str()]);
+        let expanded = unit
+            .rendered_text
+            .split('\n')
+            .map(|s| dictionary.get(s).copied().unwrap_or(s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            expanded, iu.payload_text,
+            "the portable receipt reconstructs the source IU"
+        );
+
+        assert_eq!(
+            unit.original_sha256,
+            graffy_core::exec::sha256_hex(iu.payload_text.as_bytes())
+        );
+    }
     assert!(runs.iter().all(|(_, events)| delivered(events) == 1));
 
     let mut bounded_turns = 0;
@@ -1201,7 +1254,8 @@ fn a_long_chat_sends_a_bounded_disclosed_history_and_keeps_the_opening_constrain
         let disclosed = events.iter().any(|e| {
             matches!(&e.event, Some(Event::IuRecorded(iu))
                 if iu.attributes.get("actor").map(String::as_str) == Some("graffy")
-                    && iu.payload_text.starts_with("[context policy]"))
+                    && iu.payload_text.starts_with("[context policy]")
+                    && iu.produced_by_compaction_id == control.run_id)
         });
         assert_eq!(disclosed, inputs[0].contains("graffy: [context policy]"));
         bounded_turns += usize::from(disclosed);
@@ -1210,7 +1264,7 @@ fn a_long_chat_sends_a_bounded_disclosed_history_and_keeps_the_opening_constrain
     // The human is told once per trimmed turn, where warnings go.
     assert_eq!(
         err(&o)
-            .matches("warning: context policy: the model was sent")
+            .matches("warning: context policy: compacted")
             .count(),
         bounded_turns
     );
@@ -1221,27 +1275,32 @@ fn a_long_chat_sends_a_bounded_disclosed_history_and_keeps_the_opening_constrain
 fn resumed_chat_pins_a_recorded_correction_or_refuses_the_turn() {
     let h = Sandbox::new();
     let correction = "Keep the unit label exactly as µm.";
+    let condition = "If the blank control fluoresces, discard the measurement.";
     let filler = "padding ".repeat(75);
     let seed = h.chat(
         &[],
-        &format!("Opening task\n{filler}\n/correct {correction}\n{filler}\n"),
+        &format!("Opening task\n{condition}\n/correct {correction}\n{filler}\n"),
     );
     assert!(seed.status.success(), "{}", err(&seed));
     let session = session_of(&seed);
     let resume = h.chat_env(
         &["--session", &session],
         "continue\n",
-        &[("GRAFFY_CONTEXT_MAX_BYTES", "900")],
+        &[("GRAFFY_CONTEXT_MAX_BYTES", "3000")],
     );
     assert!(resume.status.success(), "{}", err(&resume));
     assert!(err(&resume).contains("1 explicit correction"));
     let runs = h.runs();
-    let (_, events) = runs.last().unwrap();
+    let (_, events) = runs
+        .iter()
+        .rfind(|(m, _)| m.run_kind != wire::RunKind::Compaction as i32)
+        .unwrap();
     let inputs = draft_inputs(events);
     let [draft] = inputs.as_slice() else {
         panic!("expected one draft");
     };
-    assert!(draft.len() <= 900);
+    assert!(draft.len() <= 3000);
+    assert!(draft.contains(condition));
     assert!(draft.contains(&format!("human: {correction}")));
     let retained: Vec<_> = events
         .iter()
@@ -1272,8 +1331,8 @@ fn resumed_chat_pins_a_recorded_correction_or_refuses_the_turn() {
     );
     assert_eq!(
         h.runs().len(),
-        runs.len(),
-        "no target run should have started"
+        runs.len() + 1,
+        "only the refusal receipt was added"
     );
 }
 
@@ -1349,7 +1408,29 @@ fn a_turn_too_large_for_the_limit_stops_loudly_and_a_bad_limit_never_starts_a_ch
         err(&o)
     );
     assert!(err(&o).contains("No model was called"));
-    assert_eq!(h.runs().len(), 1, "the refused turn ran nothing");
+    let runs = h.runs();
+    assert_eq!(runs.len(), 2);
+    let (_, frames) = runs
+        .iter()
+        .find(|(m, _)| m.run_kind == wire::RunKind::Compaction as i32)
+        .unwrap();
+    let signal = frames
+        .iter()
+        .find_map(|e| match &e.event {
+            Some(Event::FailureRaised(s)) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        signal.mode,
+        graffy_proto::mcw::v1::FailureMode::Overcompression as i32
+    );
+    assert_eq!(signal.implicated_iu_ids.len(), 2);
+    assert!(frames.iter().any(|f| matches!(&f.event, Some(Event::EvidenceRecorded(e)) if signal.evidence_ids.contains(&e.id))));
+    assert!(!frames.iter().any(|f| matches!(
+        &f.event,
+        Some(Event::ModelCall(_) | Event::BoundaryEvent(_))
+    )));
 
     for bad in ["0", "lots", "-5"] {
         let o = h.chat_env(&[], "hello\n", &[("GRAFFY_CONTEXT_MAX_BYTES", bad)]);
@@ -1360,5 +1441,5 @@ fn a_turn_too_large_for_the_limit_stops_loudly_and_a_bad_limit_never_starts_a_ch
             err(&o)
         );
     }
-    assert_eq!(h.runs().len(), 1, "a bad limit sends nothing");
+    assert_eq!(h.runs().len(), runs.len(), "a bad limit sends nothing");
 }

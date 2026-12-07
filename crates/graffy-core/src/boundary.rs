@@ -154,12 +154,18 @@ pub fn order_runs(runs: &mut [Vec<wire::RunEvent>]) {
 /// A confirmed prior contribution or a disclosure inserted by the context policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
+    pub source_refs: Vec<String>,
+    pub source_iu_ids: Vec<String>,
     pub actor: &'static str,
     pub content: String,
     pub role: BoundaryRole,
 }
 
 impl HistoryEntry {
+    pub fn actor_and_content(&self) -> (&str, &str) {
+        (self.actor, &self.content)
+    }
+
     pub fn is_correction(&self) -> bool {
         self.actor == "human" && self.role == BoundaryRole::Correction
     }
@@ -173,6 +179,8 @@ pub fn hydration_from(projection: &BoundaryProjection) -> Vec<HistoryEntry> {
         .iter()
         .filter(|t| t.visibility == Visibility::Visible)
         .map(|t| HistoryEntry {
+            source_refs: t.refs.clone(),
+            source_iu_ids: Vec::new(),
             actor: match t.actor {
                 BoundaryActor::Human => "human",
                 BoundaryActor::Ai => "ai",
@@ -181,6 +189,44 @@ pub fn hydration_from(projection: &BoundaryProjection) -> Vec<HistoryEntry> {
             role: t.role,
         })
         .collect()
+}
+
+/// Resolve the projection's receipts to original IUs. A gate can point
+/// directly to a boundary event; it still has a receipt but no IU ID.
+pub fn hydration_with_sources(
+    projection: &BoundaryProjection,
+    runs: &[Vec<wire::RunEvent>],
+) -> Vec<HistoryEntry> {
+    let mut history = hydration_from(projection);
+    // Sequence numbers increase strictly within a decoded journal. Resolve
+    // just the visible references rather than indexing every historical
+    // draft and every hydrated copy of the previous transcript.
+    let by_run: std::collections::HashMap<_, _> = runs
+        .iter()
+        .filter_map(|events| Some((events.first()?.run_id.as_str(), events)))
+        .collect();
+    for entry in &mut history {
+        entry.source_iu_ids = entry
+            .source_refs
+            .iter()
+            .filter_map(|r| {
+                let (run_id, seq) = r.strip_prefix("journal://")?.rsplit_once('/')?;
+                let events = by_run.get(run_id)?;
+                let index = events
+                    .binary_search_by_key(&seq.parse::<u64>().ok()?, |f| f.seq)
+                    .ok()?;
+                match &events[index].event {
+                    Some(Event::IuRecorded(iu))
+                        if iu.payload_text == entry.content && !iu.id.is_empty() =>
+                    {
+                        Some(iu.id.clone())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+    }
+    history
 }
 
 fn is_human(source: &Option<mcw::ActorRef>) -> bool {

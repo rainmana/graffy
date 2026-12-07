@@ -204,7 +204,8 @@ impl RunMetrics {
                 | Event::Segmentation(_)
                 | Event::GraphRouting(_)
                 | Event::LessonConfirmed(_)
-                | Event::RouteLessonConfirmed(_) => {}
+                | Event::RouteLessonConfirmed(_)
+                | Event::ConversationCompaction(_) => {}
             }
         }
         m.max_node_visits = visits.values().copied().max().unwrap_or(0);
@@ -242,6 +243,7 @@ fn is_execution(r: &RunMetrics) -> bool {
     !is_rating_observation(r)
         && !is_routing_run(r)
         && r.run_kind != wire::RunKind::LessonDistillation as i32
+        && r.run_kind != wire::RunKind::Compaction as i32
 }
 
 /// Convergence view per EXTERNAL ATTEMPT GROUP (P0.1): one prompt→response

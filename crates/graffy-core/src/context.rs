@@ -1,32 +1,7 @@
-//! Context policy for continued sessions (issue #30, ADR-0014) — a stop-gap.
-//!
-//! A continued turn carries the session's visible boundary history into the
-//! model's context. Left alone, that history grows with every turn until a
-//! provider request overflows or the adapter's input reserve eats the whole
-//! token budget. This module bounds it, and it never does so quietly:
-//!
-//! * the request plus history is **measured** before the turn starts, exactly
-//!   as a model node assembles it ([`assemble`]), in UTF-8 bytes — the same
-//!   deliberately conservative "one token per byte" unit the provider adapter
-//!   reserves input with. graffy has no tokenizer, so it does not pretend to
-//!   count tokens. A node's own system text, context from earlier steps and
-//!   review feedback are not part of the measure: they belong to the graph
-//!   and do not grow with the conversation;
-//! * over the limit, a **bounded selection** is made: the opening human turn
-//!   and every visible, explicitly marked human correction, then as many of
-//!   the most recent turns as fit;
-//! * the omission is **disclosed** in the selection itself, as a line the model
-//!   reads and the journal records, and to the human by the frontend;
-//! * if the required context and disclosures cannot fit, the target graph
-//!   **stops** before drafting.
-//!
-//! MCW: an undisclosed trim is Overcompression that neither party can see
-//! (Constraint Opacity). Disclosure does not restore the omitted turns; it
-//! makes the loss visible so the human can repair it by restating.
-//!
-//! What this is not: compaction. Nothing is summarized, and graffy does not
-//! infer from wording which turns hold constraints. An IU-aware compaction
-//! graph is the planned replacement (ROADMAP).
+//! Shared history framing and byte limits for continued sessions (ADR-0014/0017).
+//! The CLI routes oversized visible history through its compaction graph.
+//! The older public `select` function implements the ADR-0014 omission policy
+//! for callers that explicitly request that policy.
 
 use crate::boundary::{BoundaryRole, HistoryEntry};
 use crate::spec::GraphSpec;
@@ -104,6 +79,18 @@ impl ContextLimits {
             })
             .min_by_key(|limit| limit.max_bytes)
     }
+}
+
+/// Exact size of the model-facing request, using the framing from `assemble`.
+pub fn assembled_bytes<'a>(
+    prompt: &str,
+    entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> u64 {
+    let bytes: u64 = entries
+        .into_iter()
+        .map(|(actor, content)| entry_bytes(actor, content))
+        .sum();
+    prompt.len() as u64 + if bytes == 0 { 0 } else { FRAMING_BYTES + bytes }
 }
 
 /// Where a limit came from. Disclosed with every selection and every stop.
@@ -394,6 +381,8 @@ pub fn select(
         selected.extend(entries.by_ref().take(gap.range.start - position));
         entries.by_ref().nth(gap.range.len() - 1);
         selected.push(HistoryEntry {
+            source_refs: Vec::new(),
+            source_iu_ids: Vec::new(),
             actor: POLICY_ACTOR,
             role: BoundaryRole::Unknown,
             content: gap.marker(limit),
@@ -424,6 +413,8 @@ mod tests {
 
     fn entry(actor: &'static str, content: impl Into<String>) -> HistoryEntry {
         HistoryEntry {
+            source_refs: Vec::new(),
+            source_iu_ids: Vec::new(),
             actor,
             content: content.into(),
             role: BoundaryRole::Unknown,

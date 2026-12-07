@@ -370,6 +370,16 @@ impl AppState {
                 self.feed(seq, "MCW state snapshot captured".to_owned());
             }
             Some(Event::BoundaryEvent(_)) | Some(Event::Segmentation(_)) => {}
+            Some(Event::ConversationCompaction(r)) => self.feed(
+                seq,
+                format!(
+                    "compaction: {} visible turns, {} → {} bytes, limit {} bytes",
+                    r.units.len(),
+                    r.original_bytes,
+                    r.rendered_bytes,
+                    r.limit_bytes
+                ),
+            ),
             Some(Event::RouteLessonConfirmed(l)) => self.feed(
                 seq,
                 format!(

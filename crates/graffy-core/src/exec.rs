@@ -1347,6 +1347,8 @@ pub struct RunInput {
     /// exchange history. Journaled as role="boundary-history" IUs — never
     /// as new boundary turns.
     pub prior_boundary: Vec<crate::boundary::HistoryEntry>,
+    /// Run whose receipt verifies this exact representation of prior history.
+    pub compaction_run_id: String,
     /// Graph-revision-specific guidance with its distillation event reference.
     pub lessons: Vec<LessonHint>,
     /// C2: repair context from a prior attempt in the same session. Empty
@@ -1626,6 +1628,7 @@ impl Executor {
                     kind: mcw::actor_ref::ActorKind::Graph as i32,
                     display_name: "session-hydration".to_owned(),
                 }),
+                produced_by_compaction_id: input.compaction_run_id.clone(),
                 session_id: session_id.clone(),
                 run_id: run_id.clone(),
                 attributes,
@@ -1790,6 +1793,11 @@ impl Executor {
             });
             let records = std::mem::take(&mut ctx.records);
             control_result_recorded |= records.iter().any(|record| {
+                if let (wire::RunKind::Compaction, Event::ConversationCompaction(receipt)) =
+                    (run_kind, record)
+                {
+                    return receipt.preserved && receipt.rendered_bytes <= receipt.limit_bytes;
+                }
                 matches!(
                     (run_kind, record),
                     (wire::RunKind::Routing, Event::GraphRouting(_))
@@ -1998,7 +2006,10 @@ impl Executor {
                 // turn: it records no boundary contribution (ADR-0012).
                 if human_src
                     && !is_routing
-                    && run_kind != wire::RunKind::LessonDistillation
+                    && !matches!(
+                        run_kind,
+                        wire::RunKind::LessonDistillation | wire::RunKind::Compaction
+                    )
                     && (iu.kind == mcw::IuKind::Goal as i32
                         || iu.kind == mcw::IuKind::Correction as i32)
                 {

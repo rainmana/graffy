@@ -250,16 +250,20 @@ count or a guarantee against provider overhead. Actual provider-reported usage
 still controls aggregate accounting. If the input reserve leaves no output
 allowance, the run stops as budget-exhausted before contacting the provider.
 
-**Long conversations ([ADR-0014](docs/adr/0014-context-policy-stopgap.md)).** A
-continued turn (`chat`, or `run --session`) carries the session's visible history
-to the model. Before the turn starts, graffy measures the request plus that
-history in UTF-8 bytes. Over the limit, Graffy keeps the opening human turn,
-every explicit correction, and as much recent history as fits. Each omitted
-span gets a `[context policy]` line in the model input and journal. You see a
-`context policy:` warning with the total omitted. If the request, protected
-turns and disclosures exceed the limit, Graffy stops before drafting.
-Use `/correct <text>` in chat or `run --session <ID> --correction` to record a
-correction that later turns must keep.
+**Long conversations.** A continued chat or `run --session` measures the current
+request and confirmed visible history in UTF-8 bytes. When they exceed the limit,
+Graffy runs its conversation-compaction graph locally. The graph gives recurring
+lines a short reference and includes their exact text in a legend for the model.
+The opening human turn and explicit corrections stay verbatim. Every original
+contribution must reconstruct exactly, including qualifications and falsification
+conditions anywhere in a message.
+
+Your notice reports the original and compacted sizes, the limiting setting and
+the journal path. If distinct text still takes too much space, Graffy records an
+`Overcompression` signal and stops before drafting. Raise the limit, shorten
+the current request or start a new session. Use `/correct <text>` or
+`run --session <ID> --correction` to identify a correction.
+[Compaction and receipts](docs/adr/0017-conversation-compaction.md)
 
 Set `GRAFFY_CONTEXT_MAX_BYTES_<TIER>` to a positive byte count for the model
 bound to that tier. For example, with `GRAFFY_CONTEXT_MAX_BYTES=12000` and
@@ -594,11 +598,11 @@ The project is intentionally pre-alpha. The main implementation boundaries are:
 - The `intake` node records the complete prompt as one L1 goal IU; it does not yet perform the decomposition described by the built-in graph prose.
 - Reviewers receive the original request and source IUs already consumed by the draft, through the graph-configured reviewer provider. Receipt/support checks are deterministic; claim entailment remains model-judged. Prompt receipts alone do not prove factual claims.
 - `policy.routing.on_quality_fail` accepts `escalate` or `halt`. Different tiers use a different provider/model only when environment bindings make them different.
-- Broader MCW streaming detectors, automatic compaction graphs, and H/R/D/M raters are Phase 3 work. Current detection covers judge-labelled review failures and visit-cap exhaustion.
+- Broader MCW streaming detectors and H/R/D/M raters are Phase 3 work. Current detection covers judge-labelled review failures, visit-cap exhaustion and compaction refusals.
 - The database is a graph/run/journal/MCP registry today. Episodic FTS memory, vector retrieval, temporal knowledge graphs, and layered recall are not implemented yet.
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.
-- The context policy measures UTF-8 bytes and selects one shared history using the smallest applicable tier limit. Constraints in ordinary middle turns can be omitted with a disclosure. Explicit corrections are protected. IU-aware compaction is still open.
+- Conversation compaction can shorten repeated lines. Distinct text may still exceed the smallest applicable tier limit and stop a continued turn.
 - Bare `graffy` starts phrase-routed chat. An explicit `graffy chat` enables routing with `--route`. `graffy run` runs the graph you name.
 - The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. It has been used on macOS; Windows Terminal and WSL are unchecked.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.

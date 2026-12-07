@@ -47,12 +47,13 @@ pub struct Turn {
 }
 
 /// The visible boundary history a turn carries, after the context policy
-/// (ADR-0014). There is no way to hand a turn raw hydrated history: a frontend
+/// (ADR-0017). There is no way to hand a turn raw hydrated history: a frontend
 /// has to come through [`TurnHistory::select`], so no frontend can skip the
-/// policy and every attempt of a turn carries the same selection.
+/// policy and every attempt of a turn carries the same verified history.
 pub struct TurnHistory {
     entries: Vec<HistoryEntry>,
     notice: Option<String>,
+    compaction_run_id: String,
 }
 
 impl TurnHistory {
@@ -61,6 +62,7 @@ impl TurnHistory {
         Self {
             entries: Vec::new(),
             notice: None,
+            compaction_run_id: String::new(),
         }
     }
 
@@ -69,26 +71,38 @@ impl TurnHistory {
     /// The selected graph's model tiers determine the common history limit.
     /// With no applicable limit, the turn carries the whole history. An error
     /// stops the target graph before it starts.
-    pub fn select(
+    pub async fn select(
         spec: &GraphSpec,
         prompt: &str,
         hydrated: Vec<HistoryEntry>,
         limits: &ContextLimits,
+        session: Option<&str>,
+        runs_dir: &std::path::Path,
     ) -> anyhow::Result<Self> {
-        let Some(limit) = limits.for_graph(spec) else {
+        if let Some(limit) = limits.for_graph(spec)
+            && !hydrated.is_empty()
+            && context::assembled_bytes(
+                prompt,
+                hydrated.iter().map(HistoryEntry::actor_and_content),
+            ) > limit.max_bytes
+        {
+            let session = session
+                .ok_or_else(|| anyhow::anyhow!("cannot compact history without its session"))?;
+            let (entries, notice, compaction_run_id) =
+                crate::compaction::run(prompt, hydrated, limit, session, runs_dir).await?;
             return Ok(Self {
-                entries: hydrated,
-                notice: None,
+                entries,
+                notice: Some(notice),
+                compaction_run_id,
             });
-        };
-        let selection = context::select(prompt, hydrated, &limit)?;
+        }
         Ok(Self {
-            entries: selection.history,
-            notice: selection.omission.map(|omission| omission.notice()),
+            entries: hydrated,
+            ..Self::none()
         })
     }
 
-    /// Set when earlier turns were left out. The frontend must show it to the
+    /// Set when history was compacted. The frontend must show it to the
     /// human; the model and the journal are told by the selection itself.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
@@ -222,6 +236,7 @@ impl TurnRunner {
                     routed_by_run_id: self.turn.routed_by.clone(),
                     run_kind: run_kind as i32,
                     prior_boundary: self.turn.history.entries.clone(),
+                    compaction_run_id: self.turn.history.compaction_run_id.clone(),
                     lessons: self.lessons.clone(),
                 },
                 &path,
@@ -299,6 +314,10 @@ mod tests {
 
     const CONSTRAINT: &str = "Standing rule: every answer must be in metric units.";
 
+    fn temp_runs() -> PathBuf {
+        std::env::temp_dir().join(graffy_core::id::RunId::generate().to_string())
+    }
+
     /// The offline echo, remembering every draft prompt it was handed.
     #[derive(Default)]
     struct RecordingEcho(Mutex<Vec<String>>);
@@ -323,21 +342,29 @@ mod tests {
 
     fn entry(actor: &'static str, content: impl Into<String>) -> HistoryEntry {
         HistoryEntry {
+            source_refs: Vec::new(),
+            source_iu_ids: Vec::new(),
             actor,
             content: content.into(),
             role: graffy_core::boundary::BoundaryRole::Unknown,
         }
     }
 
-    /// A session that opened with a constraint and ran 100 more exchanges.
+    /// A session that opened with a constraint and ran eight more exchanges.
     fn long_session() -> Vec<HistoryEntry> {
         let mut history = vec![
             entry("human", CONSTRAINT),
             entry("ai", "Understood: metric only."),
         ];
-        for n in 0..100 {
+        for n in 0..8 {
             history.push(entry("human", format!("question-{n} about distances")));
-            history.push(entry("ai", format!("answer-{n}: {}", "km ".repeat(30))));
+            history.push(entry(
+                "ai",
+                format!(
+                    "answer-{n}\nIf the reference changes, the measurement is invalid. {}",
+                    "Calibration. ".repeat(40)
+                ),
+            ));
         }
         history
     }
@@ -385,17 +412,21 @@ mod tests {
         assert!(whole as u64 > limit.max_bytes, "the session must not fit");
 
         let prompt = "how far is the moon?";
-        let history =
-            TurnHistory::select(&spec, prompt, hydrated, &ContextLimits::default()).unwrap();
+        let runs_dir = temp_runs();
+        let history = TurnHistory::select(
+            &spec,
+            prompt,
+            hydrated,
+            &ContextLimits::default(),
+            Some("ses_context_policy"),
+            &runs_dir,
+        )
+        .await
+        .unwrap();
         let notice = history.notice().expect("the human is told").to_owned();
-        assert!(notice.contains("the opening human turn"), "{notice}");
+        assert!(notice.contains("verified exact reconstruction"), "{notice}");
         assert!(notice.contains("8000-token budget"), "{notice}");
 
-        let runs_dir = std::env::temp_dir().join(format!(
-            "graffy-turn-context-{}",
-            graffy_core::id::RunId::generate()
-        ));
-        std::fs::create_dir_all(&runs_dir).unwrap();
         let invoker = Arc::new(RecordingEcho::default());
         let mut runner = TurnRunner::new(turn(
             &spec,
@@ -418,16 +449,10 @@ mod tests {
             sent.len(),
             limit.max_bytes
         );
-        // ...keeps the earliest constraint and the latest turns, and says
-        // where turns are missing instead of closing the gap silently.
         assert!(sent.contains(CONSTRAINT));
-        assert!(sent.contains("answer-99"));
-        assert!(!sent.contains("question-0 "), "a middle turn was sent");
-        let (before_gap, after_gap) = sent
-            .split_once("graffy: [context policy]")
-            .expect("the model is told turns are missing");
-        assert!(before_gap.contains(CONSTRAINT));
-        assert!(after_gap.contains("answer-99") && after_gap.ends_with(prompt));
+        assert!(sent.contains("question-0") && sent.contains("answer-7"));
+        assert!(sent.contains("If the reference changes, the measurement is invalid."));
+        assert!(sent.contains("graffy: [context policy]") && sent.ends_with(prompt));
 
         // The journal records the same selection, disclosure included.
         let history_actors: Vec<String> = JournalReader::read_all(&outcome.journal_path)
@@ -443,17 +468,15 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(history_actors[..2], ["human", context::POLICY_ACTOR]);
-        assert!(
-            history_actors.len() < 202,
-            "the whole session was journaled"
-        );
+        assert_eq!(history_actors[..2], [context::POLICY_ACTOR, "human"]);
+        assert_eq!(history_actors.len(), 1 + long_session().len());
         std::fs::remove_dir_all(&runs_dir).ok();
     }
 
-    #[test]
-    fn a_turn_that_cannot_keep_the_opening_constraint_is_refused_before_any_model_call() {
+    #[tokio::test]
+    async fn a_turn_that_cannot_keep_the_opening_constraint_is_refused_before_any_model_call() {
         let (spec, _) = conversation(8_000);
+        let runs_dir = temp_runs();
         let error = TurnHistory::select(
             &spec,
             "next",
@@ -462,12 +485,16 @@ mod tests {
                 global: Some(200),
                 ..Default::default()
             },
+            Some("ses_context_policy"),
+            &runs_dir,
         )
+        .await
         .err()
         .expect("200 bytes cannot hold the request, the opening turn and the notice");
         let message = error.to_string();
         assert!(message.contains("turn not sent"), "{message}");
         assert!(message.contains("GRAFFY_CONTEXT_MAX_BYTES"), "{message}");
+        std::fs::remove_dir_all(runs_dir).unwrap();
     }
 
     #[test]
@@ -524,12 +551,22 @@ mod tests {
         let (spec, spec_text) = conversation(100_000);
         let limits = ContextLimits {
             global: Some(25_000),
-            by_tier: [("FRONTIER".into(), 1_200)].into(),
+            by_tier: [("FRONTIER".into(), 1_600)].into(),
         };
         let mut prior = long_session();
-        prior[100].role = graffy_core::boundary::BoundaryRole::Correction;
-        prior[100].content = "Keep all lengths in µm.".into();
-        let history = TurnHistory::select(&spec, "distance?", prior, &limits).unwrap();
+        prior[8].role = graffy_core::boundary::BoundaryRole::Correction;
+        prior[8].content = "Keep all lengths in µm.".into();
+        let runs_dir = temp_runs();
+        let history = TurnHistory::select(
+            &spec,
+            "distance?",
+            prior,
+            &limits,
+            Some("ses_context_policy"),
+            &runs_dir,
+        )
+        .await
+        .unwrap();
         assert!(
             history
                 .notice()
@@ -562,27 +599,46 @@ mod tests {
             ["balanced", "frontier"]
         );
         let selected = &drafts[0].prompt;
-        assert!(selected.len() <= 1_200);
+        assert!(selected.len() <= 1_600);
         assert!(selected.contains("GRAFFY_CONTEXT_MAX_BYTES_FRONTIER"));
         assert!(selected.contains(CONSTRAINT) && selected.contains("Keep all lengths in µm."));
         assert!(drafts[1].prompt.starts_with(selected));
         std::fs::remove_file(journal).unwrap();
+        std::fs::remove_dir_all(runs_dir).unwrap();
     }
 
-    #[test]
-    fn a_session_that_fits_and_a_graph_without_a_budget_carry_history_whole() {
+    #[tokio::test]
+    async fn a_session_that_fits_and_a_graph_without_a_budget_carry_history_whole() {
         let (mut spec, _) = conversation(200_000);
         let short = vec![entry("human", CONSTRAINT), entry("ai", "Understood.")];
-        let fits =
-            TurnHistory::select(&spec, "next", short.clone(), &ContextLimits::default()).unwrap();
+        let runs_dir = temp_runs();
+        let fits = TurnHistory::select(
+            &spec,
+            "next",
+            short.clone(),
+            &ContextLimits::default(),
+            Some("ses_context_policy"),
+            &runs_dir,
+        )
+        .await
+        .unwrap();
         assert_eq!(fits.entries, short);
         assert!(fits.notice().is_none());
 
         // No budget, no override: graffy knows of no limit and invents none.
         spec.policy.budget.max_tokens = None;
-        let unbounded =
-            TurnHistory::select(&spec, "next", long_session(), &ContextLimits::default()).unwrap();
-        assert_eq!(unbounded.entries.len(), 202);
+        let unbounded = TurnHistory::select(
+            &spec,
+            "next",
+            long_session(),
+            &ContextLimits::default(),
+            Some("ses_context_policy"),
+            &runs_dir,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unbounded.entries.len(), long_session().len());
+        assert!(!runs_dir.exists());
         assert!(unbounded.notice().is_none());
     }
 }

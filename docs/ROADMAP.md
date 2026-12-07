@@ -68,9 +68,10 @@ Goal: a stranger can watch a prompt refuse to run raw.
   wake-up (identity → essentials → scoped recall → deep search).
 - MCW detectors watching journal streams (drift, overcompression, false alignment…);
   repair graphs (`repair.*`) triggerable automatically or by hand.
-- **Compaction-by-graph** replaces nothing (there was never naive summarization): context
-  pressure runs the compaction graph, which must preserve IUs and falsification conditions or
-  raise `Overcompression` with receipts.
+- **Compaction-by-graph** runs on context pressure. Repeated IU lines share a
+  verbatim dictionary. The graph verifies exact reconstruction, retains corrections
+  and falsification conditions, and raises `Overcompression` with receipts if
+  preservation within the limit fails ([ADR-0017](adr/0017-conversation-compaction.md)).
 - H/R/D/M heuristic + model-judge sampling over time.
 
 ## Phase 4 — Evals, surveys, sharing
@@ -132,15 +133,8 @@ Goal: a stranger can watch a prompt refuse to run raw.
   rule and the "Current boundaries" list apply to marketing copy too; record the
   generator choice in an ADR and any theme or asset inflow in `NOTICE.md`;
   reproducible `--offline` terminal demos explain the tool faster than prose.
-- **Context policy follow-ons — after the stop-gap** (issue #30, ADR-0014,
-  2026-11-19): the policy now protects the opening human turn and explicit
-  corrections and discloses each omission. Tier-specific context limits now
-  cover the selected graph's model tiers and revision ladder. The remaining
-  follow-up is the **IU-aware compaction graph** of Phase 3, which replaces
-  the selection and must preserve IUs and falsification conditions or raise
-  `Overcompression` with receipts. A real tokenizer count needs a per-provider
-  tokenizer and an inflow review first; until then the measure stays bytes. The
-  disclosure rule (human, model and journal are all told) outlives the stop-gap.
+- **Provider tokenizer accounting** could refine the byte-based context limits
+  from #30. It needs a per-provider tokenizer and an inflow review first.
 - **Theme engine**: first-class TUI themes — Catppuccin, Dracula, and Nord out of the box,
   plus user-defined theme files (a `themes/*.toml` format in the same durable spirit as graph
   specs); optional Unicode / Nerd-Font icon sets with a plain-ASCII fallback that is always

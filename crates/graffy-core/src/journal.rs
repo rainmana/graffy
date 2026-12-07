@@ -207,6 +207,7 @@ pub fn event_kind(frame: &wire::RunEvent) -> &'static str {
         Some(Event::GraphRouting(_)) => "graph_routing",
         Some(Event::LessonConfirmed(_)) => "lesson_confirmed",
         Some(Event::RouteLessonConfirmed(_)) => "route_lesson_confirmed",
+        Some(Event::ConversationCompaction(_)) => "conversation_compaction",
         None => "empty",
     }
 }
