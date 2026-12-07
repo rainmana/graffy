@@ -10,6 +10,7 @@ mod input;
 mod lessons;
 mod misroutes;
 mod rating;
+mod setup;
 mod turn;
 
 use graffy_core::boundary::HistoryEntry;
@@ -53,6 +54,8 @@ enum Command {
     Tui,
     /// Create the graffy home (default ~/.graffy) and seed the store.
     Init,
+    /// Choose the default live model or try a demo chat.
+    Setup,
     /// Inspect and confirm lessons from repairs and routing mistakes.
     Lessons {
         #[command(subcommand)]
@@ -255,18 +258,24 @@ enum GraphCommand {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let command = cli.command.unwrap_or_else(|| Command::Chat {
+    let interactive = chat_has_terminal();
+    let default_chat = || Command::Chat {
         graph: None,
         offline: false,
         retry: None,
         session: None,
-        tui: chat_has_terminal(),
+        tui: interactive,
         route: Some("phrases".into()),
-    });
-
+    };
+    let command = match cli.command {
+        None if interactive && setup::first_run(&graffy_home())? => Command::Setup,
+        None => default_chat(),
+        Some(command) => command,
+    };
     let tui_active = matches!(
         &command,
         Command::Tui
+            | Command::Setup
             | Command::Run { tui: true, .. }
             | Command::Chat { tui: true, .. }
             | Command::Replay { tui: true, .. }
@@ -292,6 +301,26 @@ async fn main() -> anyhow::Result<()> {
     match command {
         Command::Tui => graffy_tui::run_home(&runs_dir()),
         Command::Init => cmd_init().await,
+        Command::Setup => {
+            anyhow::ensure!(
+                interactive,
+                "graffy setup needs an interactive terminal; for scripts, set GRAFFY_MODEL_<TIER>=provider:model"
+            );
+            match setup::wizard(&graffy_home())? {
+                setup::Choice::Quit => Ok(()),
+                choice => {
+                    chat(
+                        None,
+                        choice == setup::Choice::Demo,
+                        None,
+                        None,
+                        true,
+                        Some("phrases".into()),
+                    )
+                    .await
+                }
+            }
+        }
         Command::Metrics { dir, json } => cmd_metrics(dir, json),
         Command::Rate {
             session,
@@ -608,7 +637,9 @@ fn build_invoker(offline: bool) -> (Arc<dyn ModelInvoker>, ModelProgress) {
         println!("mode: OFFLINE ECHO — drafting and review use deterministic replies\n");
         return (Arc::new(OfflineEcho), ModelProgress::default());
     }
-    match RigInvoker::from_env() {
+    let live = setup::effective_bindings(&graffy_home())
+        .and_then(|bindings| Ok(RigInvoker::from_bindings(bindings, setup::missing_key)?));
+    match live {
         Ok(invoker) => {
             for (tier, target) in invoker.bound_tiers() {
                 println!("tier {tier:<10} -> {target}");
@@ -620,7 +651,7 @@ fn build_invoker(offline: bool) -> (Arc<dyn ModelInvoker>, ModelProgress) {
         Err(err) => {
             eprintln!("cannot start a live run: {err}");
             eprintln!(
-                "hint: try `graffy chat --offline --route` to chat without a model, or add --offline to a run."
+                "hint: run `graffy setup` to choose a model. Try `graffy chat --offline --route` to chat without a model, or add --offline to a run."
             );
             std::process::exit(2);
         }
@@ -2545,10 +2576,12 @@ async fn doctor() -> anyhow::Result<()> {
     if let Some(dirs) = directories::ProjectDirs::from("dev", "graffy", "graffy") {
         println!("config dir: {}", dirs.config_dir().display());
     }
-    println!("\ntier bindings (GRAFFY_MODEL_*):");
-    let bindings = graffy_providers::bindings_from_env();
+    println!("\ntier bindings (GRAFFY_MODEL_* overrides the saved default):");
+    let bindings = setup::effective_bindings(&graffy_home())?;
     if bindings.is_empty() {
-        println!("  none — live runs need GRAFFY_MODEL_FAST/_BALANCED/_FRONTIER=provider:model");
+        println!(
+            "  none — run `graffy setup` or set GRAFFY_MODEL_FAST/_BALANCED/_FRONTIER=provider:model"
+        );
     } else {
         let mut tiers: Vec<_> = bindings.iter().collect();
         tiers.sort_by(|a, b| a.0.cmp(b.0));

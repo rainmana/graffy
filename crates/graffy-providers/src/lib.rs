@@ -165,7 +165,21 @@ impl RigInvoker {
     /// Build from environment bindings + credentials. Fails with actionable
     /// hints rather than limping into a run that would guess.
     pub fn from_env() -> Result<Self, ModelError> {
-        let bindings = bindings_from_env();
+        Self::from_bindings(bindings_from_env(), |name| {
+            Err(ModelError::Provider(format!("{name} is not set")))
+        })
+    }
+
+    /// Build clients for the resolved tiers. A frontend may supply a credential
+    /// for this process when the corresponding environment variable is missing.
+    pub fn from_bindings(
+        bindings: HashMap<String, TierBinding>,
+        missing_key: impl Fn(&str) -> Result<String, ModelError>,
+    ) -> Result<Self, ModelError> {
+        let credential = |name: &str| match std::env::var(name) {
+            Ok(value) if !value.is_empty() => Ok(value),
+            _ => missing_key(name),
+        };
         if bindings.is_empty() {
             return Err(ModelError::UnboundTier {
                 tier: "(none configured)".to_owned(),
@@ -198,19 +212,19 @@ impl RigInvoker {
             }
             let handle = match binding.provider {
                 ProviderKind::Anthropic => {
-                    let key = require_env("ANTHROPIC_API_KEY")?;
+                    let key = credential("ANTHROPIC_API_KEY")?;
                     ClientHandle::Anthropic(anthropic::Client::new(&key).map_err(provider_err)?)
                 }
                 ProviderKind::OpenAi => {
-                    let key = require_env("OPENAI_API_KEY")?;
+                    let key = credential("OPENAI_API_KEY")?;
                     ClientHandle::OpenAi(openai::Client::new(&key).map_err(provider_err)?)
                 }
                 ProviderKind::OpenRouter => {
-                    let key = require_env("OPENROUTER_API_KEY")?;
+                    let key = credential("OPENROUTER_API_KEY")?;
                     ClientHandle::OpenRouter(openrouter::Client::new(&key).map_err(provider_err)?)
                 }
                 ProviderKind::Venice => {
-                    let key = require_env("VENICE_API_KEY")?;
+                    let key = credential("VENICE_API_KEY")?;
                     ClientHandle::Venice(venice::Client::new(&key).map_err(provider_err)?)
                 }
                 ProviderKind::Ollama => {
@@ -251,13 +265,6 @@ impl RigInvoker {
         tiers.sort();
         tiers
     }
-}
-
-fn require_env(name: &str) -> Result<String, ModelError> {
-    std::env::var(name)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| ModelError::Provider(format!("{name} is not set")))
 }
 
 fn provider_err(err: impl std::fmt::Display) -> ModelError {
