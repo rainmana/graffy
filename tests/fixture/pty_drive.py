@@ -10,6 +10,7 @@ stdin/stdout/stderr and plays a script against it.
 Steps, in order:
     expect=TEXT   wait until TEXT appears in the output after the last match
     send=TEXT     type TEXT (include the newline yourself)
+    approve       wait for the next displayed approval code and enter it
     interrupt     press Ctrl-C
 
 Exit status: 0 when every step ran and the command then exited; 1 when a step
@@ -20,6 +21,7 @@ written to stdout either way. Standard library only; Unix only.
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -63,6 +65,17 @@ def main() -> int:
         kind, _, text = step.partition("=")
         if kind == "send":
             os.write(terminal, text.encode())
+        elif kind == "approve":
+            prompt = rb"To approve, type ([0-9A-HJKMNP-TV-Z]{6}) and press Enter\."
+            deadline = time.monotonic() + timeout
+            while (match := re.search(prompt, seen[cursor:])) is None:
+                if not read_some(deadline):
+                    failure = "timed out waiting for the approval code"
+                    break
+            if failure:
+                break
+            cursor += match.end()
+            os.write(terminal, match.group(1) + b"\n")
         elif kind == "interrupt":
             os.write(terminal, b"\x03")
         elif kind == "expect":

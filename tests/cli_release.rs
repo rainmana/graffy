@@ -144,7 +144,7 @@ fn existing_journal_is_never_overwritten() {
 }
 #[test]
 fn approval_rejection_edit_and_eof_exit_nonzero_without_releasing() {
-    for input in ["n\n", "e replacement\n", ""] {
+    for input in ["n\n", "yes\n", "e replacement\n", ""] {
         let h = Sandbox::new();
         let out = h.run(
             &[

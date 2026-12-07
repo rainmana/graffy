@@ -27,24 +27,13 @@ Each entry says what was seen, what we suspect, and what would confirm it.
   cause — retest on WSL before closing issue #15; the resize/glyph hypotheses
   above stay open until then.
 
-## Plain terminal: a line typed ahead can answer an approval gate
+## Plain terminal approval type-ahead (fixed on main after alpha.7)
 
-- **Seen**: 2026-11-19, in a macOS pseudo-terminal, on `main` and on the branch
-  that fixed issue #35. Typing `first`, Enter, `y`, Enter before the gate's
-  question appeared approved the gate on graph `conversation.gated`: the answer
-  was released on a `y` typed before the payload was on screen.
-- **Why**: a terminal holds finished lines until the program reads them, and the
-  approval prompt takes the next line whenever it was typed. The shared stdin
-  reader (`src/input.rs`) keeps lines in order and reads only on request; it does
-  not know when a line was typed.
-- **Reach**: seen in plain `graffy chat` at a terminal, on a graph with an
-  approval gate. Plain `graffy run` uses the same prompt and was not tried. Piped
-  chat never approves. `chat --tui` decides gates with Ctrl chords, not typed
-  lines.
-- **Fix when picked up**: discard pending terminal input (`tcflush`) just before
-  the question is printed, or reject any line that arrived before it. Either
-  needs terminal control the plain path does not have today.
-- **Status**: recorded, not fixed. No test covers it.
+Observed on macOS in a pseudo-terminal on 2026-11-19: a `y` typed while
+Graffy was drafting could approve a release before its payload appeared. Plain chat and run now display a fresh six-character
+code with each approval question. A queued `y` or `yes` at the terminal leaves
+that decision pending. The terminal tests exercise both rejection and release
+after type-ahead, plus cancellation and a deadline followed by a new chat turn.
 
 ## `graffy chat --tui`: not yet looked at on every terminal
 
