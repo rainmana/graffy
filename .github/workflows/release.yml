@@ -59,25 +59,9 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} --bin graffy
         env:
-          CARGO_PROFILE_RELEASE_STRIP: none
           CC: ${{ contains(matrix.target, 'musl') && 'musl-gcc' || 'cc' }}
-      - name: Enable a crash backtrace on the disposable Linux runner
-        if: contains(matrix.target, 'musl')
-        run: sudo sysctl -w "kernel.core_pattern=$RUNNER_TEMP/graffy-core.%p"
       - name: Package and test the extracted archive
-        run: |
-          ulimit -c unlimited || true
-          python3 scripts/package_release.py "target/${{ matrix.target }}/release/graffy" "$GRAFFY_VERSION" "${{ matrix.target }}"
-      - name: Diagnose Linux terminal startup on failure
-        if: failure() && contains(matrix.target, 'musl')
-        shell: bash
-        run: |
-          sudo apt-get install -y gdb
-          for core in "$RUNNER_TEMP"/graffy-core.*; do
-            if [[ -f "$core" ]]; then
-              DEBUGINFOD_URLS="" gdb -q -nx --batch -ex bt "target/${{ matrix.target }}/release/graffy" "$core"
-            fi
-          done
+        run: python3 scripts/package_release.py "target/${{ matrix.target }}/release/graffy" "$GRAFFY_VERSION" "${{ matrix.target }}"
       - uses: actions/upload-artifact@v4
         with:
           name: graffy-${{ matrix.target }}

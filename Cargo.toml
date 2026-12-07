@@ -42,7 +42,7 @@ rigs = "0.0.8"           # multi-agent orchestration on top of rig — MIT
 # --- storage (ADR-0006) ---
 # Embedded-only for Phase 1: libsql default features drag replication/remote/
 # sync (tonic + TLS stack) that ADR-0006 explicitly defers to a later opt-in.
-libsql = { version = "0.9", default-features = false, features = ["core"] }
+libsql = { version = "0.10", default-features = false, features = ["core"] }
 
 # --- runtime & plumbing ---
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process", "signal"] }
