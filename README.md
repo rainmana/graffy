@@ -19,7 +19,9 @@ Every prompt, chat message, imported skill, tool call, and approval runs through
 [![TUI: Ratatui](https://img.shields.io/badge/TUI-ratatui-8A2BE2)](https://ratatui.rs)
 [![MCW Framework](https://img.shields.io/badge/built_on-MCW_Framework-0891b2)](https://github.com/rainmana/mcw-framework)
 
-*Pre-alpha (source-tree version `0.1.0-alpha.8`; tagged releases may trail it). The graph runtime, journals, terminal chat, prompt routing, TUI, providers, MCP facades, graphification, persistence, retries, and metrics work; several larger MCW, memory, agent, and evaluation features remain in development.*
+**[v0.1.0-alpha.8 prerelease](https://github.com/rainmana/graffy/releases/tag/v0.1.0-alpha.8)** · [Install and open chat](#quick-start) · [What's shipped and what's ahead](#project-checklist)
+
+Start Graffy, choose a model or try the demo, and send a message. You can see which graph handled it, inspect the run journal, and resume the conversation in a new process.
 
 </div>
 
@@ -45,7 +47,7 @@ what are the pros and cons of renting?
 details : graffy replay "~/.graffy/runs/<run-id>.journal" --tui
 ```
 
-That is a plain-terminal chat turn (start-up lines trimmed, journal path shortened). The message was routed onto a registered graph by a rule you can read, the graph ran step by step, and the answer was released with an honest label. `--offline` swaps the model for a deterministic echo, so this works with no keys and no network. Add `--tui` for the full-screen conversation view.
+That is a plain-terminal chat turn (start-up lines trimmed, journal path shortened). The message was routed onto a registered graph by a rule you can read, the graph ran step by step, and the answer was released with an honest label. With the default configuration, this example runs locally with a deterministic echo model. An explicitly configured MCP tool or remote router can still make a network request. Add `--tui` for the full-screen conversation view.
 
 ## Why graffy?
 
@@ -65,19 +67,27 @@ Most agent harnesses treat the prompt as the program and leave orchestration hid
 
 ### Install a release binary
 
-Tagged releases contain one `graffy` binary plus the license, notice, and README:
+Download the alpha.8 archive for the machine where you will run Graffy. Each contains the executable, license, notice, and README.
 
-- Linux x86_64, static musl
-- Linux aarch64, static musl
-- macOS Apple Silicon (`aarch64`)
+| Platform | Archive |
+| --- | --- |
+| macOS on Apple Silicon | [aarch64-apple-darwin.tar.gz](https://github.com/rainmana/graffy/releases/download/v0.1.0-alpha.8/graffy-v0.1.0-alpha.8-aarch64-apple-darwin.tar.gz) |
+| Linux on x86-64 (static musl) | [x86_64-unknown-linux-musl.tar.gz](https://github.com/rainmana/graffy/releases/download/v0.1.0-alpha.8/graffy-v0.1.0-alpha.8-x86_64-unknown-linux-musl.tar.gz) |
+| Linux on ARM64 (static musl) | [aarch64-unknown-linux-musl.tar.gz](https://github.com/rainmana/graffy/releases/download/v0.1.0-alpha.8/graffy-v0.1.0-alpha.8-aarch64-unknown-linux-musl.tar.gz) |
 
-Download the archive for your platform from [GitHub Releases](https://github.com/rainmana/graffy/releases), extract it, and place `graffy` on your `PATH`.
+Extract the archive in an empty directory. From there, run:
 
-macOS releases are currently unsigned and not notarized. Intel macOS and Windows binaries are not currently produced.
+```console
+$ ./graffy --version
+graffy 0.1.0-alpha.8
+$ ./graffy
+```
+
+Choose a provider and model at the first-run prompt, or type `demo` to try the offline echo. To use `graffy` from other directories, put the executable in a directory on your `PATH`. The macOS binary is unsigned and unnotarized. The supported release targets are listed above.
 
 ### Build or install from source
 
-Rust stable is the only build prerequisite. Protobuf compilation uses the pure-Rust `protox` toolchain, so a system `protoc` installation is not required.
+Building from source uses stable Rust and a native C toolchain for bundled dependencies such as libSQL. Graffy compiles its protobuf schemas with the Rust `protox` crate.
 
 ```console
 $ git clone https://github.com/rainmana/graffy
@@ -93,7 +103,7 @@ $ cargo build --workspace
 
 ### Open your first chat
 
-With alpha.8 or a current source build, run `graffy` in your terminal. Check your installed version with `graffy --version`. On first launch, choose a provider and enter a model ID from your provider account or from `ollama list`. Graffy opens chat with that model. Type a message and press Enter. Type `/quit` to leave. For a tour without a model, choose `demo` at the provider prompt.
+For live chat, enter a model ID from your provider account or from `ollama list` when prompted. Type a message and press Enter. Type `/quit` to leave. After a completed turn, Graffy prints the command to resume that session.
 
 Graffy saves the provider and model in `model-profile.json` in the Graffy data directory (normally `~/.graffy`). For a hosted provider, Graffy uses its API key from your environment or asks you to enter it privately for this process. A new process asks again unless you export the key. Run `graffy setup` to change your choice and open chat. The demo lasts one session.
 
@@ -324,6 +334,8 @@ Global option: `-v` enables debug logs and `-vv` enables trace logs. Without it,
 | `graffy run <SPEC> --prompt <TEXT>` | Runs a TOML path or registered graph ID | `--offline`, `--tui`, `--journal <PATH>`, `--retry <N|auto>`, `--session <ID>`, `--correction` |
 | `graffy chat` | Conversation where every message runs as a graph turn | `--tui`, `--route[=phrases|decider|graphify|embeddings]`, `--graph <ID|PATH>`, `--session <ID>`, `--retry <N|auto>`, `--offline` |
 | `graffy replay <JOURNAL>` | Folds a journal into a run summary | `--events`, `--tui` |
+| `graffy lessons` | Lists confirmed repairs and routing preferences with their journal receipts | — |
+| `graffy lessons distill <FAILURE_JOURNAL> <RETRY_JOURNAL>` | Previews a linked repair and saves advice when you confirm the repair ID | `--confirm <REPAIR_ID>` |
 | `graffy lessons reroute <JOURNAL>` | Preview or correct the graph selected for a message | `--to <GRAPH_ID>`, `--plain` |
 | `graffy runs` | Lists indexed runs | `--limit <N>`; default `10` |
 | `graffy metrics` | Folds journals into per-run and aggregate MCW/runtime metrics | `--dir <PATH>`, `--json` |
@@ -540,12 +552,13 @@ During an approval: `a` approves the displayed payload, `r` rejects, and arrows 
 
 ## Data and persistence
 
-The default home is `~/.graffy`:
+A new installation stores its data in `~/.graffy` by default.
 
 ```text
 ~/.graffy/
-├── graffy.db     # embedded libSQL registry and queryable indexes
-└── runs/         # canonical append-only .journal files
+├── graffy.db           # embedded libSQL registry and queryable indexes
+├── model-profile.json  # provider and model saved by setup, when configured
+└── runs/               # canonical append-only .journal files
 ```
 
 Override it with either variable; `GRAFFY_DATA_DIR` has precedence and is retained for compatibility:
@@ -556,7 +569,7 @@ $ export GRAFFY_HOME=/path/to/graffy-home
 $ export GRAFFY_DATA_DIR=/path/to/graffy-home
 ```
 
-The database currently stores graph records, run/session indexes, mirrored journal events, and MCP server bindings. The journal file remains the canonical run record.
+Graffy also recognizes the earlier platform-specific data directory when it contains an existing `graffy.db`. The database stores graphs, run/session indexes, mirrored journal events, MCP server bindings, and confirmed lessons. The journal file remains the canonical run record.
 
 ## Graph format and runtime
 
@@ -595,25 +608,23 @@ from = "intake"
 to = "draft"
 ```
 
-Implemented node kinds are `intake`, `research`, `model`, `verify`, `respond`, `approval`, and `tool.invoke`. A `router` kind exists for the built-in router graph; it is supplied by `graffy chat --route` together with the catalog of opted-in graphs, and is not available to graphs run any other way. Unknown kinds fail loudly at runtime. Back-edges must be guarded; guards currently support truthy facts, `==`, `!=`, and `&&`.
+The general-purpose executor provides `intake`, `research`, `model`, `verify`, `respond`, `approval`, and `tool.invoke`. Routed chat supplies the `router` node with its catalog. Conversation compaction and lesson confirmation each supply a specialized node to their own local graph. Unknown kinds fail loudly at runtime. Back-edges must be guarded; guards currently support truthy facts, `==`, `!=`, and `&&`.
 
-Normal executor runs can journal the graph ID/version, graffy version, graph-spec SHA-256, session ID, evidence policy, node transitions, IUs, evidence, model and tool calls, routing decisions, approvals, budget events, failure signals, repair actions, routing decisions about which graph a message ran on, and final status. The journal stores the spec hash rather than the full spec, and model requests and tool arguments are hash-represented rather than preserved as plaintext. Failed or truncated execution can leave a partial journal.
+Normal executor runs can journal the graph ID/version, graffy version, graph-spec SHA-256, session ID, evidence policy, node transitions, IUs, evidence, model and tool calls, routing decisions, approvals, budget events, failure signals, repair actions, routing decisions about which graph a message ran on, and final status. The manifest identifies the spec by its hash. Model-call and tool-call records include request or argument hashes. Other events can contain the message, reviewed answer, evidence, or prepared approval payload in readable form. Failed or truncated execution can leave a partial journal.
 
 ## Current boundaries
-
-The project is intentionally pre-alpha. The main implementation boundaries are:
 
 - Research supports one explicitly bound read-only MCP query tool. Memory recall, automatic source selection, and multi-source synthesis remain open.
 - The `intake` node records the complete prompt as one L1 goal IU; it does not yet perform the decomposition described by the built-in graph prose.
 - Reviewers receive the original request and source IUs already consumed by the draft, through the graph-configured reviewer provider. Receipt/support checks are deterministic; claim entailment remains model-judged. Prompt receipts alone do not prove factual claims.
 - `policy.routing.on_quality_fail` accepts `escalate` or `halt`. Different tiers use a different provider/model only when environment bindings make them different.
-- Broader MCW streaming detectors and H/R/D/M raters are Phase 3 work. Current detection covers judge-labelled review failures, visit-cap exhaustion and compaction refusals.
-- The database is a graph/run/journal/MCP registry today. Episodic FTS memory, vector retrieval, temporal knowledge graphs, and layered recall are not implemented yet.
+- Human H/R/D/M ratings are available through `graffy rate`. Broader MCW streaming detectors and a model rater remain open. Current detection covers judge-labelled review failures, visit-cap exhaustion and compaction refusals.
+- The database indexes runs, graphs, tools, and confirmed lessons. Episodic FTS memory, vector retrieval, temporal knowledge graphs, and layered recall are not implemented yet.
 - Multi-persona `agent.conversation` execution and benchmark/evaluation runners are scaffolded, not active node kinds.
-- Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. USD accounting remains unavailable until pricing is configured.
+- Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. Provider pricing tables and real USD spend accounting are still open.
 - Conversation compaction can shorten repeated lines. Distinct text may still exceed the smallest applicable tier limit and stop a continued turn.
 - Bare `graffy` starts phrase-routed chat. An explicit `graffy chat` enables routing with `--route`. `graffy run` runs the graph you name.
-- The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. It has been used on macOS; Windows Terminal and WSL are unchecked.
+- The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. The release workflow exercises first-run chat in a pseudo-terminal on Linux and macOS. Windows Terminal and WSL layout still need verification.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.
 - Existing `--journal` paths are rejected. Legacy responses without delivery receipts remain inspectable but are excluded from confirmed conversation history.
 - The TUI may show overlapping text under some Windows Terminal/WSL resize and glyph-width combinations; see [Known Issues](docs/KNOWN-ISSUES.md).
@@ -630,7 +641,7 @@ $ cargo clippy --workspace --all-targets -- -D warnings
 $ cargo test --workspace
 ```
 
-CI runs formatting and Clippy on Linux, then builds and tests the workspace on Linux and macOS. The MCP crate also contains an ignored live-server integration test:
+CI runs formatting and Clippy on Linux and tests the workspace on Linux and macOS. On release tags, the native builders extract each archive, verify its version, send a message through the first-run demo, check its journals, and require a clean exit before publication. The MCP crate also contains an ignored live-server integration test:
 
 ```console
 $ cargo test -p graffy-mcp -- --ignored
@@ -663,3 +674,24 @@ Project guidance:
 GPL-3.0-or-later; see [ADR-0013](docs/adr/0013-apache-2-relicensing.md).
 
 Third-party concepts and dependencies are credited in [NOTICE.md](NOTICE.md), including the Apache-2.0 [Meta-Context Window Framework](https://github.com/rainmana/mcw-framework) by W. Alec Akin and the MIT-licensed projects that informed parts of graffy's design.
+
+## Project checklist
+
+### Available in alpha.8
+
+- [x] Install a single binary on Apple Silicon or Linux x86-64/ARM64, choose a model in the terminal, or open the one-session demo. [Quick start](#quick-start)
+- [x] Chat with visible model progress, cancel a turn, resume a session, and replay the journal. Apply per-tier context limits and preserve explicit corrections and falsification conditions during compaction. [Chat](#chat) · [Compaction policy](docs/adr/0017-conversation-compaction.md)
+- [x] Route by phrase, decision model, or embeddings. Save an unmatched prompt as a graph and teach Graffy a corrected route for an exact message. [Routing](#routing-messages-onto-graphs)
+- [x] Ground conversation in a registered read-only stdio MCP tool. Generate tool graphs with approval gates for effectful actions. [MCP tools](#mcp-tools-as-graph-facades)
+- [x] Retry with recorded repair feedback under a shared turn budget. Confirm a repair to reuse its advice on the same graph revision. [Retries](#retries-with-repair-feedback) · [Lessons](#lessons-from-confirmed-repairs)
+- [x] Export run metrics and collect human ratings of coordination health, drift, and misattribution over five-exchange windows. Rate repair cost per repair episode. [Metrics](#metrics) · [Human calibration](#session-continuation-and-calibration)
+
+### Open work
+
+- [ ] Stop automatic retries when feedback shows no improvement. Evaluate the quality of critiques and compare model ratings with human ratings. [Retry follow-up](https://github.com/rainmana/graffy/issues/1) · [Model rater](https://github.com/rainmana/graffy/issues/2) · [Calibration](https://github.com/rainmana/graffy/issues/4)
+- [ ] Add provider pricing for USD budgets and portable research bundles containing journals, pinned specs, and metrics. [Pricing](https://github.com/rainmana/graffy/issues/5) · [Bundles](https://github.com/rainmana/graffy/issues/6)
+- [ ] Let a model propose multi-node graphs and let a reviewer add, remove, or rewire nodes before registration. [Graph proposals](https://github.com/rainmana/graffy/issues/7) · [Structural editing](https://github.com/rainmana/graffy/issues/8)
+- [ ] Support streamable HTTP MCP servers and extend memory beyond session history and confirmed lessons. [MCP transport](https://github.com/rainmana/graffy/issues/10) · [Memory roadmap](docs/ROADMAP.md)
+- [ ] Reproduce the reported WSL text overlap and refine the terminal interface. [WSL report](https://github.com/rainmana/graffy/issues/15) · [TUI design](https://github.com/rainmana/graffy/issues/9)
+- [ ] Explore configurable themes and accessibility settings, LangGraph export with documented execution differences, and graph-driven registry maintenance. These are deferred projects. [Themes](https://github.com/rainmana/graffy/issues/11) · [Export](https://github.com/rainmana/graffy/issues/13) · [Registry maintenance](https://github.com/rainmana/graffy/issues/14)
+- [ ] Add signed and notarized macOS releases, a Homebrew tap, and a documentation site. These distribution items are deferred. [Signing](https://github.com/rainmana/graffy/issues/12) · [Homebrew](https://github.com/rainmana/graffy/issues/28) · [Docs site](https://github.com/rainmana/graffy/issues/25)
