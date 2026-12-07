@@ -20,6 +20,7 @@ timed out (the missing text is named on stderr). The terminal transcript is
 written to stdout either way. Standard library only; Unix only.
 """
 
+import errno
 import fcntl
 import os
 import pty
@@ -50,9 +51,11 @@ def main() -> int:
     seen = b""
     cursor = 0  # output before this was already matched by an earlier expect
 
+    hung_up = False
+
     def read_some(deadline: float) -> bool:
         """Append available output to `seen`. False at timeout or hang-up."""
-        nonlocal seen
+        nonlocal seen, hung_up
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
@@ -61,8 +64,11 @@ def main() -> int:
             return False
         try:
             chunk = os.read(terminal, 4096)
-        except OSError:  # Linux reports the child's exit as EIO
-            return False
+        except OSError as error:  # Linux reports a PTY hangup as EIO.
+            if error.errno != errno.EIO:
+                raise
+            chunk = b""
+        hung_up = not chunk
         seen += chunk
         return bool(chunk)
 
@@ -100,7 +106,8 @@ def main() -> int:
             deadline = time.monotonic() + timeout
             while wanted not in seen[cursor:]:
                 if not read_some(deadline):
-                    failure = f"timed out after {timeout:g}s waiting for {text!r}"
+                    reason = "terminal closed" if hung_up else f"timed out after {timeout:g}s"
+                    failure = f"{reason} waiting for {text!r}"
                     break
             if failure:
                 break
@@ -124,8 +131,12 @@ def main() -> int:
             exit_code = os.waitstatus_to_exitcode(status)
     if failure is not None:
         try:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            finished, status = os.waitpid(pid, os.WNOHANG)
+            if not finished:
+                os.kill(pid, signal.SIGKILL)
+                _, status = os.waitpid(pid, 0)
+            elif hung_up:
+                failure += f" (child exit status {os.waitstatus_to_exitcode(status)})"
         except (ProcessLookupError, ChildProcessError):
             pass
 
