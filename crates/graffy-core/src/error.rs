@@ -43,9 +43,13 @@ pub enum JournalError {
 #[derive(Debug, Error)]
 pub enum ModelError {
     #[error(
-        "run token budget exhausted before model dispatch: {remaining} remaining, {input_reserve} reserved for input (estimate)"
+        "run token budget exhausted before model dispatch: {remaining} remaining, {input_reserve} reserved for input (estimate), {minimum_output} required for output"
     )]
-    TokenBudgetExhausted { remaining: u64, input_reserve: u64 },
+    TokenBudgetExhausted {
+        remaining: u64,
+        input_reserve: u64,
+        minimum_output: u64,
+    },
     #[error("no model bound for tier '{tier}' — {hint}")]
     UnboundTier { tier: String, hint: String },
     /// The provider completed and reported usage, but its output cannot be used.

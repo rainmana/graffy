@@ -256,17 +256,26 @@ $ graffy run graffy.builtin.conversation --prompt "Explain the tradeoffs in this
 
 Replace the placeholders with model identifiers available from your provider. `graffy doctor` reports tier bindings and whether credential variables are present without printing their values.
 
-Live calls default to a **4,096-token output cap per completion**, independently
-of the graph's aggregate input-plus-output budget. Set
-`GRAFFY_MAX_OUTPUT_TOKENS_<TIER>` (for example,
-`GRAFFY_MAX_OUTPUT_TOKENS_BALANCED=2048`) to a positive integer supported by the
-bound model. This is an application default, not automatic model-limit discovery.
-Each call reserves one token per UTF-8 byte of its system and prompt text, plus
-64 tokens for message framing, before limiting output to the remaining budget.
-This conservative estimate can stop a call early; it is not an exact tokenizer
-count or a guarantee against provider overhead. Actual provider-reported usage
-still controls aggregate accounting. If the input reserve leaves no output
-allowance, the run stops as budget-exhausted before contacting the provider.
+Live calls use **provider defaults for optional output limits**. Anthropic
+requires a limit: Graffy retrieves `max_tokens` and the resolved model ID from
+Anthropic's Models API, caches them together for five minutes in this process,
+and caps the request by the remaining graph budget. Discovery failures stop
+before inference with instructions; Graffy does not guess a model limit.
+
+`GRAFFY_MAX_OUTPUT_TOKENS_<TIER>` accepts `auto` (the default), `omit`, or a
+positive integer such as `2048`. `omit` keeps the limit field absent, including
+for OpenAI aliases that reject it; Anthropic cannot use `omit`. A numeric value
+is an explicit override and bypasses discovery, so verify it against your
+model's documentation. OpenAI's Models API does not report token ceilings.
+See [provider policy and sources](docs/adr/0018-provider-output-policy.md).
+
+Each call reserves one token per UTF-8 byte of system and prompt text, plus
+64 for framing, before dispatch. This estimate can stop a call early; it is
+not an exact tokenizer count. When a limit is sent, it is also capped by the
+remaining budget after that reserve. **When omitted, the provider controls the
+output length, so one call can exceed the remaining graph budget.** Actual
+reported usage still controls accounting and stops further graph work when
+exhausted. Neither mode guarantees an exact spend ceiling.
 
 **Long conversations.** A continued chat or `run --session` measures the current
 request and confirmed visible history in UTF-8 bytes. When they exceed the limit,

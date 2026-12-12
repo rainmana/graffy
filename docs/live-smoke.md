@@ -38,7 +38,7 @@ model name is written in the repository — you choose the model.
 | `GRAFFY_MODEL_FRONTIER=provider:model` | the tier a REVISE verdict escalates to |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `VENICE_API_KEY` | the key for the bound hosted provider |
 | `OLLAMA_API_BASE_URL` | optional; where Ollama listens when it is not the default local address |
-| `GRAFFY_MAX_OUTPUT_TOKENS_<TIER>` | optional; per-call output cap for a tier, as in normal runs |
+| `GRAFFY_MAX_OUTPUT_TOKENS_<TIER>` | optional; `auto` (provider defaults or Anthropic discovery), `omit`, or an explicit positive output cap; see [policy](adr/0018-provider-output-policy.md) |
 
 Why both tiers: when the verify gate says REVISE, graffy escalates up the
 routing ladder instead of bouncing back to the same model. With only
