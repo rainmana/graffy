@@ -248,6 +248,7 @@ pub struct RunSummary {
     pub graph_name: String,
     pub event_count: usize,
     pub status: Option<wire::RunStatus>,
+    pub stopped_on_repeated_review: bool,
     /// Final observed state per node id.
     pub node_states: BTreeMap<String, wire::NodeState>,
     pub iu_count: usize,
@@ -302,6 +303,7 @@ pub fn summarize(events: &[wire::RunEvent]) -> RunSummary {
             Some(Event::RepairExecuted(_)) => s.repair_count += 1,
             Some(Event::RunFinished(f)) => {
                 s.status = Some(f.status.try_into().unwrap_or_default());
+                s.stopped_on_repeated_review = f.stopped_on_repeated_review;
             }
             _ => {}
         }

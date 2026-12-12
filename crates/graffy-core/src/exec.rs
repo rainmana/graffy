@@ -589,6 +589,25 @@ async fn invoke_tool(
 // Node behaviors
 // ---------------------------------------------------------------------------
 
+/// Content identity of the exact draft and raw judge response for a rejected review.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewFingerprint {
+    draft_sha256: String,
+    critique_sha256: String,
+}
+
+#[derive(Debug)]
+pub enum RetryReview {
+    NoRejection,
+    Rejected(ReviewFingerprint),
+    Repeated,
+}
+
+impl RetryReview {
+    pub const STOP_REASON: &'static str =
+        "automatic retries stopped: two consecutive attempts produced the same draft and critique";
+}
+
 /// Everything a node's output can contribute back to the run.
 #[derive(Debug, Default, Clone)]
 pub struct NodeOutput {
@@ -598,6 +617,8 @@ pub struct NodeOutput {
     pub ius: Vec<mcw::InformationUnit>,
     /// Evidence artifacts backing this node's claims (journaled).
     pub evidence: Vec<mcw::EvidenceArtifact>,
+    /// Set by the verifier when a model rejects the reviewed draft.
+    pub rejected_review: Option<ReviewFingerprint>,
     /// Free text (the respond node's text becomes the run's final answer).
     pub text: Option<String>,
 }
@@ -1156,11 +1177,18 @@ impl NodeBehavior for VerifyNode {
         // Blocker F: the judge's raw output is itself evidence — hash it so
         // signals cite an artifact instead of floating on inference.
         let judge_artifact_id = EvidenceId::generate().to_string();
+        let critique_sha256 = sha256_hex(response.text.as_bytes());
+        if !passed {
+            out.rejected_review = Some(ReviewFingerprint {
+                draft_sha256: sha256_hex(draft.payload_text.as_bytes()),
+                critique_sha256: critique_sha256.clone(),
+            });
+        }
         out.evidence.push(mcw::EvidenceArtifact {
             id: judge_artifact_id.clone(),
             kind: mcw::EvidenceKind::ModelInference as i32,
             uri: format!("graffy://run/{}/node/{}/judge", ctx.run_id, ctx.node.id),
-            content_hash: sha256_hex(response.text.as_bytes()),
+            content_hash: critique_sha256,
             collected_at: Some(now_ts()),
             producer: Some(node_actor(&ctx.node.id)),
             run_id: ctx.run_id.to_owned(),
@@ -1342,6 +1370,8 @@ pub struct RunInput {
     /// Kind of run; Unspecified resolves to InitialAttempt or
     /// AutomaticRetry (when feedback / retry_of is present).
     pub run_kind: i32,
+    /// Compare this attempt with the immediately preceding rejection when an auto retry remains.
+    pub previous_review: Option<ReviewFingerprint>,
     /// Prior VISIBLE boundary conversation with its recorded roles,
     /// hydrated when continuing a session so the ACW actually carries the
     /// exchange history. Journaled as role="boundary-history" IUs — never
@@ -1368,6 +1398,7 @@ pub struct RunOutcome {
     /// retry loops carry it forward so attempts stay linked.
     pub session_id: String,
     pub status: wire::RunStatus,
+    pub retry_review: RetryReview,
     pub final_text: Option<String>,
     pub journal_path: std::path::PathBuf,
     pub input_tokens: u64,
@@ -1657,6 +1688,7 @@ impl Executor {
         // frontend records delivery separately after output has been flushed.
         let mut pending_response: Option<(String, String, String)> = None;
         let mut final_text: Option<String> = None;
+        let mut rejected_review = None;
         // A routing run answers nothing; its result is the recorded decision.
         let is_routing = run_kind == wire::RunKind::Routing;
         let mut control_result_recorded = false;
@@ -1744,6 +1776,7 @@ impl Executor {
                     duration_ms: started.elapsed().as_millis() as u64,
                     failure_signal_count: failure_signals,
                     repair_count: repairs,
+                    stopped_on_repeated_review: false,
                     summary: format!("unknown node kind '{}'", node.kind),
                 }))?;
                 return Err(ExecError::UnknownNodeKind(node.kind.clone()));
@@ -1827,7 +1860,7 @@ impl Executor {
                 journal.append(event)?;
             }
 
-            let (output, escalated) = match result {
+            let (mut output, escalated) = match result {
                 Err(
                     err @ (ExecError::Cancelled
                     | ExecError::DeadlineExceeded
@@ -1862,6 +1895,7 @@ impl Executor {
                         duration_ms: started.elapsed().as_millis() as u64,
                         failure_signal_count: failure_signals,
                         repair_count: repairs,
+                        stopped_on_repeated_review: false,
                         summary: err.to_string(),
                     }))?;
                     return Err(err);
@@ -1980,6 +2014,9 @@ impl Executor {
                 }
             };
 
+            if node.kind == "verify" {
+                rejected_review = output.rejected_review.take();
+            }
             if node.kind == "verify"
                 && output
                     .guard_facts
@@ -2158,6 +2195,17 @@ impl Executor {
             }))?;
             repairs += 1;
         }
+        let retry_review = match rejected_review {
+            Some(pair)
+                if status == wire::RunStatus::Failed
+                    && input.previous_review.as_ref() == Some(&pair) =>
+            {
+                notes.push(RetryReview::STOP_REASON.to_owned());
+                RetryReview::Repeated
+            }
+            Some(pair) => RetryReview::Rejected(pair),
+            None => RetryReview::NoRejection,
+        };
         journal.append(Event::RunFinished(wire::RunFinished {
             status: status as i32,
             total_input_tokens: input_tokens,
@@ -2167,6 +2215,7 @@ impl Executor {
             failure_signal_count: failure_signals,
             repair_count: repairs,
             summary: notes.join("; "),
+            stopped_on_repeated_review: matches!(retry_review, RetryReview::Repeated),
         }))?;
 
         // A response produced on a path is not released if the overall run failed.
@@ -2180,6 +2229,7 @@ impl Executor {
             status,
             final_text,
             journal_path: journal_path.to_path_buf(),
+            retry_review,
             input_tokens,
             output_tokens,
             total_usd,

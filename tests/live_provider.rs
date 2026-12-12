@@ -553,24 +553,32 @@ const STUB_REPLY: &str = "PASS. Stub reply: the message was received.";
 fn spawn_stub_ollama(
     displayed: Option<mpsc::Receiver<()>>,
 ) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    spawn_scripted_ollama(displayed, std::iter::repeat(("PASS", &STUB_REPLY[4..])))
+}
+
+/// Supply the two streaming chunks for each successive model call.
+fn spawn_scripted_ollama(
+    displayed: Option<mpsc::Receiver<()>>,
+    replies: impl Iterator<Item = (&'static str, &'static str)> + Send + 'static,
+) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
     std::thread::spawn(move || {
-        for connection in listener.incoming() {
+        for ((first_chunk, last_chunk), connection) in replies.zip(listener.incoming()) {
             let mut connection = connection.unwrap();
             let request = read_json_request(&mut connection);
             let first = serde_json::json!({
                 "model": request["model"],
                 "created_at": "1970-01-01T00:00:00Z",
-                "message": { "role": "assistant", "content": "PASS" },
+                "message": { "role": "assistant", "content": first_chunk },
                 "done": false,
             });
             let reply = serde_json::json!({
                 "model": request["model"],
                 "created_at": "1970-01-01T00:00:00Z",
-                "message": { "role": "assistant", "content": &STUB_REPLY[4..] },
+                "message": { "role": "assistant", "content": last_chunk },
                 "done": true,
                 "done_reason": "stop",
                 "total_duration": 1,
@@ -609,6 +617,108 @@ fn spawn_stub_ollama(
         }
     });
     (base_url, requests)
+}
+
+/// Exercise CLI parsing, both model calls, turn-level retry decisions and replay.
+fn check_retry_series(policy: &str, attempts: &[(&'static str, &'static str)], stalled: bool) {
+    let home = Sandbox::new();
+    let mut spec = GraphSpec::from_toml_str(graffy_graphs::DEFAULT_CONVERSATION_TOML).unwrap();
+    // One draft and one review per attempt. Keep inner routing separate from outer retries.
+    spec.policy.routing.on_quality_fail = Some("halt".into());
+    let graph = home.0.join("review.toml");
+    std::fs::write(&graph, spec.to_toml_string().unwrap()).unwrap();
+    let replies: Vec<_> = attempts
+        .iter()
+        .flat_map(|&(draft, critique)| [(draft, ""), (critique, "")])
+        .collect();
+    let (url, calls) = spawn_scripted_ollama(None, replies.into_iter());
+    let output = hermetic_command(&home, &url, &[("GRAFFY_MODEL_BALANCED", "ollama:stub")])
+        .arg("run")
+        .arg(&graph)
+        .args(["--prompt", PROMPT, "--retry", policy])
+        .output()
+        .unwrap();
+    let passed = attempts.last().unwrap().1.starts_with("PASS");
+    assert_eq!(output.status.success(), passed, "{}", transcript(&output));
+    assert_eq!(calls.lock().unwrap().len(), attempts.len() * 2);
+    let journals = home.journals();
+    assert_eq!(journals.len(), attempts.len(), "{}", transcript(&output));
+    let reason = "two consecutive attempts produced the same draft and critique";
+    assert_eq!(transcript(&output).contains(reason), stalled);
+    for path in journals {
+        let events = JournalReader::read_all(&path).unwrap();
+        let Some(Event::RunStarted(manifest)) = &events[0].event else {
+            panic!("missing manifest")
+        };
+        let last = manifest.attempt_index as usize == attempts.len();
+        let finished = run_finished(&events).unwrap();
+        assert_eq!(finished.stopped_on_repeated_review, stalled && last);
+        assert_eq!(finished.summary.contains(reason), stalled && last);
+        assert_eq!(finished.repair_count, u32::from(manifest.attempt_index > 1));
+        assert_eq!(released_answers(&events).len(), usize::from(last && passed));
+        if stalled && last {
+            let replay = home
+                .cmd()
+                .arg("replay")
+                .arg(path)
+                .arg("--events")
+                .output()
+                .unwrap();
+            assert!(replay.status.success() && transcript(&replay).contains(reason));
+        }
+    }
+}
+
+#[test]
+fn retry_auto_compares_consecutive_reviewed_drafts_and_critiques() {
+    let draft = "first draft";
+    let revise = "REVISE missing the date"; // A judge may omit MODE.
+    let a = (draft, revise);
+    let b = ("changed draft", revise);
+    let c = ("changed draft", "REVISE missing the units");
+    let pass = ("final draft", "PASS");
+    check_retry_series("auto", &[a, a], true);
+    check_retry_series("auto", &[a, b, b], true);
+    check_retry_series("auto", &[a, b, c, pass], false);
+    check_retry_series("auto", &[a, b, a, pass], false);
+    check_retry_series("3", &[a; 4], false);
+}
+
+#[test]
+fn chat_auto_compares_the_last_review_after_internal_escalations() {
+    // The built-in graph revises within each attempt until the visit cap trips.
+    // Only the final reviewed pair repeats across the two attempts.
+    let replies = [
+        "draft A", "REVISE A", "draft B", "REVISE B", "draft C", "REVISE C", "draft D", "REVISE D",
+        "draft E", "REVISE E", "draft C", "REVISE C",
+    ];
+    let (url, calls) = spawn_scripted_ollama(None, replies.into_iter().map(|s| (s, "")));
+    let home = Sandbox::new();
+    let mut chat = hermetic_command(
+        &home,
+        &url,
+        &[
+            ("GRAFFY_MODEL_BALANCED", "ollama:stub"),
+            ("GRAFFY_MODEL_FRONTIER", "ollama:stub"),
+        ],
+    )
+    .args(["chat", "--graph", GRAPH_ID, "--retry", "auto"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    writeln!(chat.stdin.take().unwrap(), "{PROMPT}").unwrap();
+    let output = chat.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        transcript(&output)
+            .contains("two consecutive attempts produced the same draft and critique"),
+        "{}",
+        transcript(&output)
+    );
+    assert_eq!(calls.lock().unwrap().len(), replies.len());
+    assert_eq!(home.journals().len(), 2);
 }
 
 /// Run the real zero-argument command through a pipe. The chosen graph may
