@@ -627,7 +627,7 @@ mod tests {
                     duration_ms: 42,
                     failure_signal_count: 1,
                     repair_count: 1,
-                    summary: String::new(),
+                    ..Default::default()
                 }),
             ),
         ]

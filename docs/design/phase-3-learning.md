@@ -64,9 +64,10 @@ heuristic detectors are future work that the journal format already supports.
   alignment → disambiguation question surfaced; constraint opacity →
   constraints restated explicitly. RepairAction events finally get emitted
   by a real path (with `triggered_by_failure_id` back-links and token costs).
-  V1 scope: stops on PASS, attempt cap, or a missing signal. The open issue
-  still describes no-improvement early stopping and broader human-in-the-loop
-  repair work beyond the shipped slice.
+  After alpha.8, `auto` also stops when the last rejected review in two
+  consecutive failed attempts has the same draft and critique, byte for byte.
+  The final journal records the reason. Numeric retry caps retain their existing
+  behavior. Broader human-in-the-loop repair and convergence curves remain open.
 - **C3 — feedback meta-eval**: optional judge-the-judge pass scoring the
   critique's specificity and actionability before it is trusted as feedback;
   doubles as the **model-rater path for HRDM sampling** (§4).

@@ -356,7 +356,9 @@ $ graffy run graffy.builtin.conversation --prompt "..." --retry 2
 $ graffy run graffy.builtin.conversation --prompt "..." --retry auto
 ```
 
-`--retry N` permits `N` extra attempts. `--retry auto` permits up to three extra attempts. Failed attempts only retry when graffy can harvest a failure signal; the judge's critique is injected into the next attempt as a correction IU, and all attempts share one session ID while keeping separate journal files.
+`--retry N` permits `N` extra attempts. `--retry auto` permits up to three extra attempts. A retry needs a recorded failure signal. Graffy carries the critique into the next attempt as a correction IU. Attempts share a session and each has its own journal.
+
+In the development build, `auto` stops early if two consecutive failed attempts end with exactly the same reviewed draft and judge critique. Changing either text allows another retry within the budget. The final attempt’s journal records the stop reason, visible with `graffy replay <journal> --events`. Numeric retry limits keep their existing behavior.
 
 Retries share one whole-turn token/time/recorded-cost budget. Deadline expiry
 interrupts waiting models, tools, and approvals. Cancelling local work cannot undo
@@ -686,9 +688,13 @@ Third-party concepts and dependencies are credited in [NOTICE.md](NOTICE.md), in
 - [x] Retry with recorded repair feedback under a shared turn budget. Confirm a repair to reuse its advice on the same graph revision. [Retries](#retries-with-repair-feedback) · [Lessons](#lessons-from-confirmed-repairs)
 - [x] Export run metrics and collect human ratings of coordination health, drift, and misattribution over five-exchange windows. Rate repair cost per repair episode. [Metrics](#metrics) · [Human calibration](#session-continuation-and-calibration)
 
+### Since alpha.8
+
+- [x] Stop `--retry auto` when consecutive attempts repeat both the reviewed draft and the critique. [Retries](#retries-with-repair-feedback)
+
 ### Open work
 
-- [ ] Stop automatic retries when feedback shows no improvement. Evaluate the quality of critiques and compare model ratings with human ratings. [Retry follow-up](https://github.com/rainmana/graffy/issues/1) · [Model rater](https://github.com/rainmana/graffy/issues/2) · [Calibration](https://github.com/rainmana/graffy/issues/4)
+- [ ] Report attempt-by-attempt convergence and add human-guided repair. Evaluate critique quality and compare model ratings with human ratings. [Retry follow-up](https://github.com/rainmana/graffy/issues/1) · [Model rater](https://github.com/rainmana/graffy/issues/2) · [Calibration](https://github.com/rainmana/graffy/issues/4)
 - [ ] Add provider pricing for USD budgets and portable research bundles containing journals, pinned specs, and metrics. [Pricing](https://github.com/rainmana/graffy/issues/5) · [Bundles](https://github.com/rainmana/graffy/issues/6)
 - [ ] Let a model propose multi-node graphs and let a reviewer add, remove, or rewire nodes before registration. [Graph proposals](https://github.com/rainmana/graffy/issues/7) · [Structural editing](https://github.com/rainmana/graffy/issues/8)
 - [ ] Support streamable HTTP MCP servers and extend memory beyond session history and confirmed lessons. [MCP transport](https://github.com/rainmana/graffy/issues/10) · [Memory roadmap](docs/ROADMAP.md)

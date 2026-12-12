@@ -114,6 +114,8 @@ message RunFinished {
   uint32 failure_signal_count = 6;
   uint32 repair_count = 7;
   string summary = 8;
+  // The turn stopped early because two consecutive rejected reviews repeated both texts.
+  bool stopped_on_repeated_review = 9;
 }
 
 // ---------------------------------------------------------------------------

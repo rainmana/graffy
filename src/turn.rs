@@ -14,11 +14,42 @@ use graffy_core::boundary::HistoryEntry;
 use graffy_core::context::{self, ContextLimits};
 use graffy_core::control::{Cancellation, RemainingBudget};
 use graffy_core::exec::{
-    ApprovalHandler, Executor, ModelInvoker, RepairFeedback, RunInput, RunOutcome, ToolInvoker,
+    ApprovalHandler, Executor, ModelInvoker, RepairFeedback, RetryReview, ReviewFingerprint,
+    RunInput, RunOutcome, ToolInvoker,
 };
 use graffy_core::journal::{EventTap, JournalReader, wire};
 use graffy_core::spec::GraphSpec;
 use graffy_proto::mcw::v1::FailureMode;
+
+/// Retry bounds belong to the whole turn. Only automatic retries check for a stalled review.
+#[derive(Clone, Copy, Debug)]
+pub enum RetryPolicy {
+    Fixed { max_attempts: u32 },
+    Auto,
+}
+
+impl RetryPolicy {
+    pub fn parse(value: Option<&str>) -> anyhow::Result<Self> {
+        if value == Some("auto") {
+            return Ok(Self::Auto);
+        }
+        let value = value.unwrap_or("0");
+        let retries = value
+            .parse::<u32>()
+            .map_err(|_| anyhow::anyhow!("--retry takes a number or 'auto', got '{value}'"))?;
+        let max_attempts = retries
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("--retry is too large"))?;
+        Ok(Self::Fixed { max_attempts })
+    }
+
+    pub fn max_attempts(self) -> u32 {
+        match self {
+            Self::Fixed { max_attempts } => max_attempts,
+            Self::Auto => 4, // One initial attempt plus three retries.
+        }
+    }
+}
 
 /// Everything one turn needs. Owned, so a frontend can move it into a task.
 pub struct Turn {
@@ -31,7 +62,7 @@ pub struct Turn {
     pub session: Option<String>,
     /// What the turn carries of the session so far, context policy applied.
     pub history: TurnHistory,
-    pub max_attempts: u32,
+    pub retry_policy: RetryPolicy,
     /// Caller-chosen journal path for the first attempt only.
     pub journal: Option<PathBuf>,
     pub runs_dir: PathBuf,
@@ -124,6 +155,7 @@ pub struct TurnRunner {
     attempt_group: Option<String>,
     prior_run_id: Option<String>,
     feedback: Vec<RepairFeedback>,
+    previous_review: Option<ReviewFingerprint>,
     lessons: Vec<graffy_core::exec::LessonHint>,
     tokens_spent: u64,
     usd_spent: f64,
@@ -139,6 +171,7 @@ impl TurnRunner {
             attempt_group: None,
             prior_run_id: None,
             feedback: Vec::new(),
+            previous_review: None,
             lessons: Vec::new(),
             tokens_spent: 0,
             usd_spent: 0.0,
@@ -152,7 +185,7 @@ impl TurnRunner {
     }
 
     pub fn max_attempts(&self) -> u32 {
-        self.turn.max_attempts
+        self.turn.retry_policy.max_attempts()
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -206,7 +239,7 @@ impl TurnRunner {
                 .runs_dir
                 .join(format!("{}.journal", graffy_core::id::RunId::generate())),
         };
-        on_start(attempt, self.turn.max_attempts);
+        on_start(attempt, self.max_attempts());
         let executor = Executor {
             tool_invoker: self.turn.tools.clone(),
             cancellation: self.turn.cancellation.clone(),
@@ -235,6 +268,7 @@ impl TurnRunner {
                     retry_of_run_id: self.prior_run_id.clone(),
                     routed_by_run_id: self.turn.routed_by.clone(),
                     run_kind: run_kind as i32,
+                    previous_review: self.previous_review.take(),
                     prior_boundary: self.turn.history.entries.clone(),
                     compaction_run_id: self.turn.history.compaction_run_id.clone(),
                     lessons: self.lessons.clone(),
@@ -266,9 +300,17 @@ impl TurnRunner {
         if matches!(
             status,
             wire::RunStatus::Cancelled | wire::RunStatus::BudgetExhausted
-        ) || self.attempt >= self.turn.max_attempts
+        ) || self.attempt >= self.max_attempts()
+            || matches!(outcome.retry_review, RetryReview::Repeated)
         {
             anyhow::bail!("run ended {status:?}; no answer released");
+        }
+        // The cap decides the final allowed attempt, even if its review also repeats.
+        if matches!(self.turn.retry_policy, RetryPolicy::Auto)
+            && self.attempt + 1 < self.max_attempts()
+            && let RetryReview::Rejected(pair) = &outcome.retry_review
+        {
+            self.previous_review = Some(pair.clone());
         }
         match harvest_feedback(&outcome.journal_path, self.attempt) {
             Some(item) => {
@@ -384,7 +426,7 @@ mod tests {
             correction: false,
             session: Some("ses_context_policy".to_owned()),
             history,
-            max_attempts: 1,
+            retry_policy: RetryPolicy::Fixed { max_attempts: 1 },
             journal: None,
             runs_dir: runs_dir.to_owned(),
             started: Instant::now(),
