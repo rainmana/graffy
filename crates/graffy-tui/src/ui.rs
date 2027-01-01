@@ -35,7 +35,7 @@ use graffy_core::progress::ModelProgress;
 use crate::state::{AppState, state_glyph, state_word, status_word};
 
 mod chat;
-pub use chat::{ChatReply, ChatTurn, run_chat};
+pub use chat::{CHAT_HELP, ChatReply, ChatTurn, run_chat, session_help};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {

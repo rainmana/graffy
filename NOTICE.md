@@ -24,5 +24,13 @@ dependency); every other package offers a permissive license.
 | [reqwest](https://github.com/seanmonstar/reqwest) | MIT OR Apache-2.0 | Direct HTTP client for the decision-model router (`graffy-providers`); already in the tree through rig-core at the same version. |
 | TypeSafe AI "System One" API (Jev) and [Strands Decider](https://github.com/strands-labs/strands-decider) (Apache-2.0) | — | Wire shape only (`POST /v1/systemone`): graffy's adapter is written against their published request/response schemas. No code is vendored and neither is bundled; the user points graffy at a service they run or subscribe to. |
 
+## Conversation design
+
+The session handoff takes inspiration from [TinyBrain](https://github.com/rainmana/tinybrain)
+and the links back to original material in [Strandcase](https://github.com/rainmana/strandcase).
+The Chat and Expert views in [friendo](https://github.com/rainmana/friendo) inspired
+the F2 toggle and terminal palette. Graffy uses its own implementation. No code
+or assets from these projects are included.
+
 If code (not just concepts) is vendored from any of these projects, it keeps its upstream
 copyright headers and gains an explicit entry here.

@@ -10,6 +10,7 @@ mod input;
 mod lessons;
 mod misroutes;
 mod rating;
+mod sessions;
 mod setup;
 mod turn;
 
@@ -36,7 +37,7 @@ use graffy_providers::RigInvoker;
 #[command(
     name = "graffy",
     version,
-    about = "Graph-native agentic harness — no prompt or skill ever executes outside a graph.",
+    about = "Chat with AI, inspect what ran, and pick up a saved conversation.",
     after_help = "Run graffy without a subcommand to chat with phrase routing. Use graffy tui to browse run journals."
 )]
 struct Cli {
@@ -164,7 +165,7 @@ enum Command {
     },
     /// Replay a run journal: fold the event stream into a summary.
     Replay {
-        /// Path to a .journal file produced by `graffy run`.
+        /// Path to a .journal file or journal://<run-id>/<sequence> from a handoff.
         journal: PathBuf,
         /// Open the TUI step inspector instead of printing a summary.
         #[arg(long)]
@@ -172,6 +173,25 @@ enum Command {
         /// Also list every event frame (plain mode).
         #[arg(long)]
         events: bool,
+    },
+    /// Find local conversations by prompt, correction, or session ID.
+    Sessions {
+        /// Case-insensitive substring to search for.
+        query: Option<String>,
+        /// Maximum number of matching sessions, newest first.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+        /// Print a JSON array with prompt previews.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print a local transcript with source references. Review before sharing.
+    Handoff {
+        /// Session ID from 'graffy sessions'.
+        session: String,
+        /// Emit versioned JSON for another client.
+        #[arg(long)]
+        json: bool,
     },
     /// List recent runs from the store.
     Runs {
@@ -321,6 +341,8 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Command::Sessions { query, limit, json } => sessions::list(query, limit, json).await,
+        Command::Handoff { session, json } => sessions::handoff(&session, json).await,
         Command::Metrics { dir, json } => cmd_metrics(dir, json),
         Command::Rate {
             session,
@@ -357,10 +379,12 @@ async fn main() -> anyhow::Result<()> {
             tui,
             events,
         } => {
-            if tui {
+            if let Some(reference) = journal.to_str().and_then(|s| s.strip_prefix("journal://")) {
+                sessions::replay_source(reference, events, tui).await
+            } else if tui {
                 graffy_tui::run_replay(&journal)
             } else {
-                replay(journal, events)
+                replay(&journal, &JournalReader::read_all(&journal)?, events)
             }
         }
         Command::Runs { limit } => list_runs(limit).await,
@@ -1071,26 +1095,55 @@ async fn chat(
         .await?,
     );
     // Repeat how this chat was started so the printed command resumes it alike.
-    let resume_flags = match (&graph, route_mode.as_deref()) {
+    let mut resume_flags = match (&graph, route_mode.as_deref()) {
         (Some(pinned), _) => format!(" --graph \"{pinned}\""),
         (None, Some(mode @ ("decider" | "graphify" | "embeddings"))) => format!(" --route={mode}"),
         (None, Some(_)) => " --route".to_owned(),
         (None, None) => String::new(),
     };
+    if let Some(retry) = retry {
+        resume_flags.insert_str(0, &format!(" --retry {retry}"));
+    }
+    if offline {
+        resume_flags.insert_str(0, " --offline");
+    }
     if tui {
         let history = resumed
             .map(|r| r.0)
             .unwrap_or_default()
             .into_iter()
-            .map(|e| (e.actor.to_owned(), e.content))
+            .map(|e| {
+                let label = if e.is_correction() {
+                    "correction"
+                } else {
+                    e.actor
+                };
+                (label.to_owned(), e.content)
+            })
             .collect();
+        let mut notices = Vec::new();
+        if offline {
+            notices.push(
+                "Offline echo · Graffy repeats your input so you can try a run without a model."
+                    .to_owned(),
+            );
+        }
+        if let Ok(tool) = std::env::var("GRAFFY_RESEARCH_TOOL") {
+            notices.push(format!("Graphs with MCP research send your current message to {tool}, even in offline mode."));
+        }
+        notices.extend(
+            graphs
+                .describe()
+                .lines()
+                .map(|line| line.replacen("routing : ", "Routing ", 1)),
+        );
         let session = chat_tui(
             graphs,
             max_attempts,
             context_limits,
             invoker,
             model_progress,
-            history,
+            (history, notices),
             session,
         )
         .await?;
@@ -1101,7 +1154,7 @@ async fn chat(
     }
     println!(
         "graffy chat — graph '{}' v{}. Every message runs as a journaled graph.\n\
-         /correct <text> sends a correction · /quit or end-of-input leaves · Ctrl-C stops the current turn",
+         /help shows commands · /correct <text> sends a correction · /quit or end-of-input leaves · Ctrl-C stops the current turn",
         spec.graph.name, spec.graph.version
     );
     if route {
@@ -1150,6 +1203,21 @@ async fn chat(
         }
         if text == "/quit" {
             break;
+        }
+        if text == "/help" {
+            println!("{}", graffy_tui::ui::CHAT_HELP);
+            continue;
+        }
+        if text == "/session" {
+            println!("{}", graffy_tui::ui::session_help(session.as_deref()));
+            continue;
+        }
+        if text == "/new" {
+            if let Some(id) = session.take() {
+                println!("previous session: {id}");
+            }
+            println!("new conversation — earlier messages are not carried into it");
+            continue;
         }
         // `/chat <text>` is the human's override: plain conversation, no routing.
         let (text, plain) = match text.strip_prefix("/chat ") {
@@ -1336,6 +1404,7 @@ async fn load_session_runs(
     session: &str,
 ) -> anyhow::Result<Vec<Vec<graffy_core::journal::wire::RunEvent>>> {
     use graffy_core::journal::wire::run_event::Event as JEvent;
+    let mut expected = std::collections::HashMap::new();
     let mut paths = std::collections::BTreeSet::new();
     if dir.exists() {
         for entry in std::fs::read_dir(dir)? {
@@ -1347,10 +1416,15 @@ async fn load_session_runs(
     }
     if dir == runs_dir() {
         let store = open_store().await?;
-        for path in store.session_journal_paths(session).await? {
-            paths.insert(std::fs::canonicalize(&path).map_err(|err| {
+        for (id, path) in store.indexed_journals(Some(session)).await? {
+            let path = std::fs::canonicalize(&path).map_err(|err| {
                 anyhow::anyhow!("session journal missing or unreadable: {path}: {err}")
-            })?);
+            })?;
+            paths.insert(path.clone());
+            anyhow::ensure!(
+                expected.insert(path, id).is_none(),
+                "multiple runs indexed at the same journal path"
+            );
         }
     }
     let mut seen = std::collections::HashMap::new();
@@ -1373,14 +1447,14 @@ async fn load_session_runs(
             anyhow::bail!("invalid journal manifest in {}", path.display());
         }
         let m = manifests[0];
-        if m.session_id != session
-            || m.graph_id == "graffy.mcw.rating"
-            || m.run_kind == wire::RunKind::RatingObservation as i32
-            // A routing run is about a prompt; it is never a conversation turn.
-            || m.run_kind == wire::RunKind::Routing as i32
-            || m.run_kind == wire::RunKind::LessonDistillation as i32
-            || m.run_kind == wire::RunKind::Compaction as i32
-        {
+        if let Some(id) = expected.get(&path) {
+            anyhow::ensure!(
+                m.run_id == *id && m.session_id == session,
+                "session journal identity changed: {}",
+                path.display()
+            );
+        }
+        if m.session_id != session || !sessions::is_conversation_run(m) {
             continue;
         }
         if !events
@@ -2492,9 +2566,12 @@ async fn graph_import(path: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
-    let events = JournalReader::read_all(&journal)?;
-    let summary = summarize(&events);
+fn replay(
+    journal: &std::path::Path,
+    events: &[wire::RunEvent],
+    list_events: bool,
+) -> anyhow::Result<()> {
+    let summary = summarize(events);
 
     println!("run      : {}", summary.run_id);
     println!("graph    : {}", summary.graph_name);
@@ -2522,7 +2599,7 @@ fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
 
     if list_events {
         println!("\nevent frames:");
-        for frame in &events {
+        for frame in events {
             println!("  #{:<4} {}", frame.seq, event_kind(frame));
             if let Some(wire::run_event::Event::RouteLessonConfirmed(l)) = &frame.event {
                 println!(
@@ -3053,7 +3130,7 @@ async fn chat_tui(
     context_limits: ContextLimits,
     invoker: Arc<dyn ModelInvoker>,
     model_progress: ModelProgress,
-    history: Vec<(String, String)>,
+    (history, notices): (Vec<(String, String)>, Vec<String>),
     session: Option<String>,
 ) -> anyhow::Result<Option<String>> {
     let current = Arc::new(std::sync::Mutex::new(session.clone()));
@@ -3070,11 +3147,7 @@ async fn chat_tui(
         history,
         // Routing disclosure (which endpoint receives messages, how to opt a
         // message out) is on screen before the first message can be sent.
-        graphs
-            .describe()
-            .lines()
-            .map(|line| line.trim_start_matches("routing : ").to_owned())
-            .collect(),
+        notices,
         session,
         move |turn: graffy_tui::ChatTurn, tap, approvals, cancellation| {
             let context_limits = context_limits.clone();

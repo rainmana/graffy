@@ -100,6 +100,143 @@ fn delivered(events: &[wire::RunEvent]) -> usize {
         .count()
 }
 
+impl Sandbox {
+    fn lookup(&self, args: &[&str]) -> Output {
+        support::command(env!("CARGO_BIN_EXE_graffy"))
+            .env("GRAFFY_HOME", &self.0)
+            .env_remove("GRAFFY_DATA_DIR")
+            // These commands must never attempt a lookup or start a graph.
+            .env("GRAFFY_RESEARCH_TOOL", "unregistered/tool")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let o = self.lookup(args);
+        assert!(o.status.success(), "{}", err(&o));
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+}
+
+#[test]
+fn find_resume_and_hand_off_a_routed_chat_without_reexecuting_it() {
+    let h = Sandbox::new();
+    assert_eq!(h.json(&["sessions", "--json"]), serde_json::json!([]));
+    let o = h.chat(&["--route"], "/help\n/session\nCompare caching approaches\n/correct Use Redis instead\n/session\n/new\nsecond topic\n");
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("graffy handoff ses_"));
+    let runs = h.runs();
+    assert_eq!(runs.len(), 6, "only the three real messages start runs");
+    let latest = h.json(&["sessions", "--limit", "1", "--json"]);
+    assert_eq!(latest.as_array().unwrap().len(), 1);
+    assert_eq!(latest[0]["preview"], "second topic");
+    let matches = h.json(&["sessions", "CACHING", "--json"]);
+    let session = matches[0]["session_id"].as_str().unwrap();
+    assert_eq!(matches[0]["preview"], "Compare caching approaches");
+    assert_eq!(
+        h.json(&["sessions", "redis", "--json"])[0]["session_id"],
+        session
+    );
+    assert_ne!(latest[0]["session_id"], session);
+    let record = h.json(&["handoff", session, "--json"]);
+    assert_eq!(record["format"], "graffy.handoff.v1");
+    assert_eq!(record["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(record["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(record["messages"][2]["role"], "correction");
+    assert_eq!(record["messages"][2]["content"], "Use Redis instead");
+    assert_eq!(
+        record["messages"][2]["attempt_group_id"],
+        record["attempts"][1]["attempt_group_id"]
+    );
+    assert!(!record.to_string().contains("second topic"));
+    let source = record["messages"][2]["sources"][0].as_str().unwrap();
+    let replay = h.lookup(&["replay", source]);
+    assert!(replay.status.success(), "{}", err(&replay));
+    assert!(out(&replay).contains("correction\nUse Redis instead"));
+    assert!(
+        !h.lookup(&["replay", &format!("{source}9999")])
+            .status
+            .success()
+    );
+    let text = h.lookup(&["handoff", session]);
+    assert!(out(&text).contains("You · correction"));
+    assert!(out(&text).contains(source));
+    assert_eq!(h.runs(), runs);
+    let resumed = h.chat(&["--session", session], "");
+    assert!(out(&resumed).contains("human> Use Redis instead"));
+}
+
+#[test]
+fn handoff_omits_approval_payloads_and_responses_without_delivery_receipts() {
+    use graffy_core::journal::JournalWriter;
+    let h = Sandbox::new();
+    let mut journal = JournalWriter::create(&h.0.join("runs/test.journal"), "run_1").unwrap();
+    journal
+        .append(Event::RunStarted(wire::RunManifest {
+            session_id: "ses_test".into(),
+            run_id: "run_1".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    for (actor, role, visibility, content) in [
+        ("human", "prompt", "visible", "hello\x1b[2J"),
+        ("ai", "approval_question", "visible", "PRIVATE PAYLOAD"),
+        ("human", "approval_decision", "visible", "PRIVATE CODE"),
+        ("ai", "response", "released", "PRIVATE ANSWER"),
+    ] {
+        journal
+            .append(Event::BoundaryEvent(wire::BoundaryEventRecord {
+                actor: actor.into(),
+                role: role.into(),
+                visibility: visibility.into(),
+                content: content.into(),
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    let unfinished = h.lookup(&["handoff", "ses_test", "--json"]);
+    assert!(!unfinished.status.success() && unfinished.stdout.is_empty());
+    journal
+        .append(Event::RunFinished(wire::RunFinished {
+            status: wire::RunStatus::Succeeded as i32,
+            ..Default::default()
+        }))
+        .unwrap();
+    drop(journal);
+    let record = h.json(&["handoff", "ses_test", "--json"]);
+    assert_eq!(record["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(record["messages"][0]["content"], "hello\x1b[2J");
+    assert_eq!(record["omitted_unconfirmed"], 1);
+    assert_eq!(record["omitted_other"], 2);
+    assert!(!record.to_string().contains("PRIVATE"));
+    for args in [&["handoff", "ses_test"][..], &["sessions"][..]] {
+        let text = out(&h.lookup(args));
+        assert!(text.contains("hello"));
+        assert!(!text.contains('\x1b') && !text.contains("PRIVATE"));
+    }
+}
+
+#[test]
+fn handoff_stops_when_an_indexed_journal_was_replaced() {
+    let h = Sandbox::new();
+    let session = session_of(&h.chat(&[], "first\n"));
+    h.chat(&[], "second\n");
+    let paths: Vec<_> = std::fs::read_dir(h.0.join("runs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let (first, second) = if matches!(&JournalReader::read_all(&paths[0]).unwrap()[0].event, Some(Event::RunStarted(m)) if m.session_id == session)
+    {
+        (&paths[0], &paths[1])
+    } else {
+        (&paths[1], &paths[0])
+    };
+    std::fs::copy(second, first).unwrap();
+    let output = h.lookup(&["handoff", &session, "--json"]);
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(err(&output).contains("identity changed"));
+}
+
 fn register_research_fixture(h: &Sandbox, option: &str) {
     let stdio = format!("python3 crates/graffy-mcp/tests/fixture/mini_server.py {option}");
     let output = support::command(env!("CARGO_BIN_EXE_graffy"))
@@ -177,6 +314,16 @@ fn chat_research_links_the_stdio_result_to_the_draft() {
             && iu.payload_text.contains(&result) && iu.evidence_ids.contains(&call.result_evidence_id))));
     }
     assert_eq!(delivered(events), 1);
+    let handoff = h.json(&["handoff", &session, "--json"]);
+    let receipt = &handoff["attempts"][1]["tools"][0];
+    assert_eq!(receipt["name"], "fixture/echo");
+    assert_eq!(
+        receipt["result_sha256"],
+        graffy_core::exec::sha256_hex(result.as_bytes())
+    );
+    let event = h.lookup(&["replay", receipt["result_source"].as_str().unwrap()]);
+    assert!(out(&event).contains(receipt["result_sha256"].as_str().unwrap()));
+    assert!(!out(&event).contains(&result));
 }
 
 #[test]
@@ -248,6 +395,8 @@ fn session_of(o: &Output) -> String {
         .lines()
         .find_map(|l| l.strip_prefix("resume this chat: graffy chat --session "))
         .expect("chat prints how to resume")
+        .strip_suffix(" --offline")
+        .expect("the resume command preserves offline mode")
         .to_owned()
 }
 
@@ -641,7 +790,7 @@ fn routed_chat_runs_the_router_as_its_own_journaled_run() {
         .unwrap()
         .to_owned();
     assert!(session.ends_with(" --route"), "{session}");
-    let id = session.trim_end_matches(" --route");
+    let id = session.strip_suffix(" --offline --route").unwrap();
     let resumed = h.chat(&["--session", id, "--route"], "");
     assert_eq!(out(&resumed).matches("human> ").count(), 4);
 
