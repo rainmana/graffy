@@ -535,7 +535,10 @@ pub fn project(runs: &[Vec<wire::RunEvent>]) -> BoundaryProjection {
 /// computed ONLY from confirmed external episodes (never internal retries).
 /// `None` when there are no exchanges — a rate over nothing is not 0.
 pub fn r_ev(confirmed_episodes: usize, exchanges: usize) -> Option<f64> {
-    (exchanges > 0).then(|| confirmed_episodes as f64 / (exchanges as f64 / 10.0))
+    if exchanges == 0 {
+        return None;
+    }
+    Some(confirmed_episodes as f64 / (exchanges as f64 / 10.0))
 }
 
 #[cfg(test)]
