@@ -611,6 +611,80 @@ fn spawn_stub_ollama(
     (base_url, requests)
 }
 
+#[test]
+fn tinybrain_review_sees_only_verified_notes_and_the_exact_released_draft() {
+    let home = Sandbox::new();
+    let registration = home
+        .cmd()
+        .args([
+            "mcp",
+            "add",
+            "lab",
+            "--stdio",
+            "python3 crates/graffy-mcp/tests/fixture/mini_server.py --notebook",
+            "--skip-interview",
+            "--no-facades",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        registration.status.success(),
+        "{}",
+        transcript(&registration)
+    );
+    let (url, requests) = spawn_stub_ollama(None);
+    let mut child = hermetic_command(
+        &home,
+        &url,
+        &[
+            ("GRAFFY_MODEL_BALANCED", "ollama:stub"),
+            ("GRAFFY_MODEL_FRONTIER", "ollama:stub"),
+        ],
+    )
+    .args([
+        "chat",
+        "--tinybrain",
+        "lab/05ed3fa0-bed8-44a5-b2de-1bc7cd204733",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    writeln!(child.stdin.take().unwrap(), "Where is cobalt?").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", transcript(&output));
+    let journal = JournalReader::read_all(&home.journals()[0]).unwrap();
+    let answer = journal
+        .iter()
+        .find_map(|e| match &e.event {
+            Some(Event::BoundaryEvent(b)) if b.visibility == "delivered" => Some(&b.content),
+            _ => None,
+        })
+        .unwrap();
+    assert!(answer.starts_with(STUB_REPLY));
+    assert!(answer.contains("TinyBrain sources"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .replace("\r\n", "\n")
+            .contains(answer)
+    );
+    let seen = requests.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for request in seen.iter() {
+        let body = request.to_string();
+        assert!(body.contains("cobalt café closed Thursday"));
+        assert!(!body.contains("ingested_unix_ms"));
+        assert!(!body.contains("content_base64"));
+        assert!(!body.contains("notebook-scope"));
+    }
+    assert!(seen[1]["messages"].as_array().unwrap().iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|body| body.ends_with(answer))
+    }));
+}
+
 /// Run the real zero-argument command through a pipe. The chosen graph may
 /// use the model; selecting it by phrase must be local and journaled.
 #[test]

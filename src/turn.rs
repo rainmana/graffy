@@ -39,6 +39,7 @@ pub struct Turn {
     pub started: Instant,
     pub invoker: Arc<dyn ModelInvoker>,
     pub tools: Option<Arc<dyn ToolInvoker>>,
+    pub notebook: Option<Arc<crate::tinybrain::Notebook>>,
     pub approvals: Arc<dyn ApprovalHandler>,
     pub cancellation: Cancellation,
     pub event_tap: Option<EventTap>,
@@ -207,13 +208,16 @@ impl TurnRunner {
                 .join(format!("{}.journal", graffy_core::id::RunId::generate())),
         };
         on_start(attempt, self.turn.max_attempts);
-        let executor = Executor {
+        let mut executor = Executor {
             tool_invoker: self.turn.tools.clone(),
             cancellation: self.turn.cancellation.clone(),
             remaining_budget: remaining,
             event_tap: self.turn.event_tap.clone(),
             ..Default::default()
         };
+        if let Some(notebook) = &self.turn.notebook {
+            notebook.install(&mut executor.registry);
+        }
         let run_kind = if attempt > 1 {
             wire::RunKind::AutomaticRetry
         } else if self.continuing {
@@ -390,6 +394,7 @@ mod tests {
             started: Instant::now(),
             invoker,
             tools: None,
+            notebook: None,
             approvals: Arc::new(AutoApprove),
             cancellation: Cancellation::default(),
             event_tap: None,

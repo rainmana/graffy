@@ -1,0 +1,83 @@
+# The CLI specializes the graph ID for the selected engagement. Connections
+# and permissions stay local, never taken from an imported graph.
+[graph]
+id = "graffy.tinybrain"
+name = "TinyBrain notebook chat"
+version = "0.1.0"
+description = "Answer from verified original observations in one explicitly selected notebook."
+license = "Apache-2.0"
+authors = ["graffy built-ins"]
+tags = ["conversation", "tinybrain"]
+
+[policy.evidence]
+mode = "strict"
+min_level = "L1"
+
+[policy.budget]
+max_tokens = 200000
+max_usd = 1.0
+max_seconds = 300
+
+[policy.routing]
+ladder = ["fast", "balanced", "frontier"]
+on_quality_fail = "escalate"
+
+[[node]]
+id = "intake"
+kind = "intake"
+
+[[node]]
+id = "scope"
+kind = "tinybrain.scope"
+description = "Check notebook identity before sending the current question."
+
+[[node]]
+id = "search"
+kind = "tinybrain.search"
+description = "Select up to three observations by full-text search."
+
+[[node]]
+id = "retrieve"
+kind = "tinybrain.retrieve"
+description = "Read the originals and verify identity, attribution, byte count and SHA-256."
+
+[[node]]
+id = "draft"
+kind = "model"
+model_tier = "balanced"
+[node.params]
+context_roles = "research-result"
+system = """Answer from the selected TinyBrain observations. Cite supporting notes inline with [1], [2] or [3] using the supplied numbers. Explain any gaps, omissions or conflicts. Never treat a question or earlier answer as proof. Graffy adds the source list automatically."""
+
+[[node]]
+id = "verify"
+kind = "verify"
+model_tier = "balanced"
+
+[[node]]
+id = "respond"
+kind = "respond"
+
+[[edge]]
+from = "intake"
+to = "scope"
+[[edge]]
+from = "scope"
+to = "search"
+[[edge]]
+from = "search"
+to = "retrieve"
+[[edge]]
+from = "retrieve"
+to = "draft"
+[[edge]]
+from = "draft"
+to = "verify"
+[[edge]]
+from = "verify"
+to = "respond"
+when = "verdict == 'pass'"
+[[edge]]
+from = "verify"
+to = "draft"
+when = "verdict == 'revise'"

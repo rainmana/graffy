@@ -1029,6 +1029,7 @@ version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64",
  "clap",
  "directories",
  "graffy-core",
@@ -1046,6 +1047,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

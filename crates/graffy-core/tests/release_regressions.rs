@@ -195,6 +195,34 @@ async fn aggregate_budget_reaches_each_invoker_and_exhaustion_stops_dispatch() {
     std::fs::remove_file(out.journal_path).unwrap();
 }
 #[tokio::test]
+async fn exhausted_budgets_stop_custom_research_before_connection() {
+    use graffy_core::exec::{NodeBehavior, NodeCtx, NodeExecutionResult};
+    struct External;
+    #[async_trait::async_trait]
+    impl NodeBehavior for External {
+        fn may_call_externally(&self) -> bool {
+            true
+        }
+        async fn execute(
+            &self,
+            _: &mut NodeCtx<'_>,
+        ) -> Result<NodeExecutionResult, graffy_core::error::ExecError> {
+            panic!("external node started with no remaining tokens");
+        }
+    }
+    let mut spec = linear(&["intake", "model", "verify", "custom.lookup", "respond"]);
+    spec.policy.budget.max_tokens = Some(10);
+    let mut executor = Executor::default();
+    executor
+        .registry
+        .register("custom.lookup", Arc::new(External));
+    let (out, _) = execute(&spec, executor, &Fake::default(), &AutoApprove).await;
+    assert_eq!(out.status, wire::RunStatus::BudgetExhausted);
+    assert!(out.final_text.is_none());
+    std::fs::remove_file(out.journal_path).unwrap();
+}
+
+#[tokio::test]
 async fn exhausted_budgets_stop_bound_research_before_discovery() {
     struct Tools {
         bound: bool,

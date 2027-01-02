@@ -11,6 +11,7 @@ mod lessons;
 mod misroutes;
 mod rating;
 mod setup;
+mod tinybrain;
 mod turn;
 
 use graffy_core::boundary::HistoryEntry;
@@ -130,6 +131,10 @@ enum Command {
         /// built-in conversation graph.
         #[arg(long)]
         graph: Option<String>,
+        /// Search one registered read-only TinyBrain notebook each turn.
+        /// Selected notes go to the draft and review models and local journal.
+        #[arg(long, value_name = "SERVER/ENGAGEMENT_UUID", conflicts_with_all = ["graph", "route"])]
+        tinybrain: Option<tinybrain::Binding>,
         /// Use offline echo for the answer. Explicit embedding or decider routing still contacts its endpoint.
         #[arg(long)]
         offline: bool,
@@ -261,6 +266,7 @@ async fn main() -> anyhow::Result<()> {
     let interactive = chat_has_terminal();
     let default_chat = || Command::Chat {
         graph: None,
+        tinybrain: None,
         offline: false,
         retry: None,
         session: None,
@@ -316,6 +322,7 @@ async fn main() -> anyhow::Result<()> {
                         None,
                         true,
                         Some("phrases".into()),
+                        None,
                     )
                     .await
                 }
@@ -346,12 +353,13 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Chat {
             graph,
+            tinybrain,
             offline,
             retry,
             session,
             tui,
             route,
-        } => chat(graph, offline, retry, session, tui, route).await,
+        } => chat(graph, offline, retry, session, tui, route, tinybrain).await,
         Command::Replay {
             journal,
             tui,
@@ -719,7 +727,7 @@ async fn run_graph(
             turn::TurnHistory::select(
                 &spec,
                 &prompt,
-                hydrate_history(id).await?,
+                hydrate_history(id, None).await?,
                 &context_limits,
                 Some(id),
                 &runs_dir(),
@@ -749,6 +757,7 @@ async fn run_graph(
         started: turn_started,
         invoker,
         tools: tool_plane,
+        notebook: None,
         approvals: Arc::new(CliApprovalHandler {
             input: input::Lines::stdin(),
         }),
@@ -864,8 +873,11 @@ fn context_limits() -> anyhow::Result<ContextLimits> {
 
 /// Visible boundary history of an existing session, for model context.
 /// Unknown sessions and unreadable history fail loudly — never "empty".
-async fn hydrate_history(session: &str) -> anyhow::Result<Vec<HistoryEntry>> {
-    let history = session_history(session).await?;
+async fn hydrate_history(
+    session: &str,
+    binding: Option<&tinybrain::Binding>,
+) -> anyhow::Result<Vec<HistoryEntry>> {
+    let history = session_history(session, binding).await?;
     if history.2 {
         eprintln!("warning: {UNCONFIRMED_HISTORY}");
     }
@@ -877,11 +889,15 @@ const UNCONFIRMED_HISTORY: &str =
 
 /// Visible history, the id of the graph the session's latest run used, and
 /// whether some history was excluded because its delivery is unconfirmed.
-async fn session_history(session: &str) -> anyhow::Result<(Vec<HistoryEntry>, String, bool)> {
+async fn session_history(
+    session: &str,
+    binding: Option<&tinybrain::Binding>,
+) -> anyhow::Result<(Vec<HistoryEntry>, String, bool)> {
     let runs = load_session_runs(&runs_dir(), session).await?;
     if runs.is_empty() {
         anyhow::bail!("unknown session '{session}'; omit --session to start a new conversation");
     }
+    tinybrain::check_session(&runs, binding)?;
     let projection = graffy_core::boundary::project(&runs);
     let unconfirmed = projection
         .turns
@@ -1011,6 +1027,7 @@ async fn chat(
     mut session: Option<String>,
     tui: bool,
     route: Option<String>,
+    binding: Option<tinybrain::Binding>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
     let (route, route_mode) = (route.is_some(), route);
@@ -1019,7 +1036,7 @@ async fn chat(
         anyhow::bail!("chat --tui needs a terminal; plain `graffy chat` works with piped input");
     }
     let resumed = match &session {
-        Some(id) => Some(session_history(id).await?),
+        Some(id) => Some(session_history(id, binding.as_ref()).await?),
         None => None,
     };
     // An explicit pin wins. Otherwise a resumed chat stays on the graph it was
@@ -1031,11 +1048,15 @@ async fn chat(
         (None, Some((_, session_graph, _))) if !route => session_graph.clone(),
         _ => "graffy.builtin.conversation".to_owned(),
     };
-    let spec_text = resolve_spec(&graph_arg).await.with_context(|| {
-        format!(
-            "cannot load the graph for this chat ('{graph_arg}'); if the session used a graph file, pass --graph <path>"
-        )
-    })?;
+    let spec_text = if let Some(binding) = &binding {
+        binding.graph()?
+    } else {
+        resolve_spec(&graph_arg).await.with_context(|| {
+            format!(
+                "cannot load the graph for this chat ('{graph_arg}'); if the session used a graph file, pass --graph <path>"
+            )
+        })?
+    };
     let spec = GraphSpec::from_toml_str(&spec_text)?;
     graffy_core::graph::CompiledGraph::compile(&spec)?;
     let max_attempts = max_attempts_from(retry.as_deref())?;
@@ -1059,23 +1080,40 @@ async fn chat(
         }
     }
     let (invoker, model_progress) = build_invoker(offline);
+    let notebook = if let Some(binding) = &binding {
+        let store = open_store().await?;
+        let notebook = binding.bind(&store).await?;
+        store
+            .register_graph_if_absent(&spec_text, "tinybrain")
+            .await?;
+        Some(notebook)
+    } else {
+        None
+    };
     let tools = connect_tools(&spec).await?;
     let graphs = Arc::new(
         ChatGraphs::load(
             spec.clone(),
             spec_text.clone(),
             tools,
+            notebook,
             route_mode.as_deref(),
             &model_progress,
         )
         .await?,
     );
     // Repeat how this chat was started so the printed command resumes it alike.
-    let resume_flags = match (&graph, route_mode.as_deref()) {
-        (Some(pinned), _) => format!(" --graph \"{pinned}\""),
-        (None, Some(mode @ ("decider" | "graphify" | "embeddings"))) => format!(" --route={mode}"),
-        (None, Some(_)) => " --route".to_owned(),
-        (None, None) => String::new(),
+    let resume_flags = if let Some(binding) = &binding {
+        binding.resume_flags(offline)
+    } else {
+        match (&graph, route_mode.as_deref()) {
+            (Some(pinned), _) => format!(" --graph \"{pinned}\""),
+            (None, Some(mode @ ("decider" | "graphify" | "embeddings"))) => {
+                format!(" --route={mode}")
+            }
+            (None, Some(_)) => " --route".to_owned(),
+            (None, None) => String::new(),
+        }
     };
     if tui {
         let history = resumed
@@ -1104,7 +1142,7 @@ async fn chat(
          /correct <text> sends a correction · /quit or end-of-input leaves · Ctrl-C stops the current turn",
         spec.graph.name, spec.graph.version
     );
-    if route {
+    if route || binding.is_some() {
         println!("{}", graphs.describe());
     }
 
@@ -1165,7 +1203,7 @@ async fn chat(
             continue;
         }
         let prior_boundary = match &session {
-            Some(id) => match hydrate_history(id).await {
+            Some(id) => match hydrate_history(id, binding.as_ref()).await {
                 Ok(history) => history,
                 Err(err) => {
                     unreleased += 1;
@@ -1236,6 +1274,7 @@ async fn chat(
             started: std::time::Instant::now(),
             invoker: invoker.clone(),
             tools: chosen.tools.clone(),
+            notebook: graphs.notebook.clone(),
             approvals: approvals.clone(),
             cancellation,
             event_tap: Some(tap.clone()),
@@ -2157,11 +2196,13 @@ async fn mcp_add(
             )
         }
     );
-    println!("list them : graffy graph list");
-    println!(
-        "run one   : graffy run graffy.mcp.{}.<tool> --prompt \"…\" [--offline] [--tui]",
-        name
-    );
+    if facades > 0 {
+        println!("list them : graffy graph list");
+        println!(
+            "run one   : graffy run graffy.mcp.{}.<tool> --prompt \"…\" [--offline] [--tui]",
+            name
+        );
+    }
     Ok(())
 }
 
@@ -2718,6 +2759,7 @@ struct TurnGraph {
 /// journaled prompt router over graphs that opted in (ADR-0012).
 struct ChatGraphs {
     floor: TurnGraph,
+    notebook: Option<Arc<tinybrain::Notebook>>,
     router: Option<PromptRouter>,
 }
 
@@ -2746,6 +2788,7 @@ impl ChatGraphs {
         spec: GraphSpec,
         spec_text: String,
         tools: Option<Arc<dyn ToolInvoker>>,
+        notebook: Option<Arc<tinybrain::Notebook>>,
         route: Option<&str>,
         model_progress: &ModelProgress,
     ) -> anyhow::Result<Self> {
@@ -2759,6 +2802,7 @@ impl ChatGraphs {
         let Some(mode) = route else {
             return Ok(Self {
                 floor,
+                notebook,
                 router: None,
             });
         };
@@ -2811,6 +2855,7 @@ impl ChatGraphs {
         };
         Ok(Self {
             floor,
+            notebook: None,
             router: Some(PromptRouter {
                 lessons: Arc::new(misroutes::RoutingLessons {
                     store,
@@ -2851,8 +2896,11 @@ impl ChatGraphs {
             })
     }
 
-    /// One plain line naming what the router can choose from.
+    /// Disclose the selected notebook or the router's choices before input.
     fn describe(&self) -> String {
+        if let Some(notebook) = &self.notebook {
+            return notebook.binding.disclosure();
+        }
         match &self.router {
             Some(router) if matches!(router.mode, RoutingMode::Graphify(_)) =>
                 "routing : phrase matching is on. When nothing matches, you can save the full prompt as a reusable graph and run it. /chat skips routing.".into(),
@@ -3090,7 +3138,9 @@ async fn chat_tui(
                 }
                 let prior_boundary = match &session {
                     Some(id) => {
-                        let (history, _, unconfirmed) = session_history(id).await?;
+                        let (history, _, unconfirmed) =
+                            session_history(id, graphs.notebook.as_ref().map(|n| &n.binding))
+                                .await?;
                         if unconfirmed {
                             reply.notices.push(UNCONFIRMED_HISTORY.into());
                         }
@@ -3143,6 +3193,7 @@ async fn chat_tui(
                     started: std::time::Instant::now(),
                     invoker,
                     tools: chosen.tools.clone(),
+                    notebook: graphs.notebook.clone(),
                     approvals,
                     cancellation,
                     event_tap: Some(tap),

@@ -278,6 +278,38 @@ impl RegistryToolInvoker {
         names
     }
 
+    /// Check the exact tool again for each scheduled call, including on an
+    /// already-open chat connection. Never accept a server-wide role override.
+    pub async fn prepare_read_only(
+        &self,
+        server: &str,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<PreparedToolCall, ToolError> {
+        let live = self.live.get(server).ok_or_else(|| {
+            ToolError::Unavailable(format!("MCP server '{server}' is not connected"))
+        })?;
+        let tools = live
+            .discover_tools()
+            .await
+            .map_err(|e| ToolError::Call(format!("cannot list tools on '{server}': {e}")))?;
+        let mut matches = tools.iter().filter(|t| t.name == name);
+        if !matches
+            .next()
+            .is_some_and(|t| seed_role(t, "effector") == "evidence")
+            || matches.next().is_some()
+        {
+            return Err(ToolError::Call(format!(
+                "{server}/{name} requires one live read-only declaration with no destructive hint"
+            )));
+        }
+        Ok(PreparedToolCall {
+            server: server.to_owned(),
+            tool: name.to_owned(),
+            args_json: arguments.to_string(),
+        })
+    }
+
     /// Shut every server down cleanly.
     pub async fn shutdown(self) {
         for (_, server) in self.live {

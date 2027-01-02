@@ -86,6 +86,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+base64 = "0.22"
+uuid = "1"
 graffy-core.workspace = true
 graffy-graphs.workspace = true
 graffy-mcp.workspace = true
