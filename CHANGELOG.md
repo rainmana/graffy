@@ -8,6 +8,8 @@
   override. Omitted limits leave length to the provider; graph usage accounting
   still applies after the call. See [ADR-0018](docs/adr/0018-provider-output-policy.md).
 
+- `graffy run` and `graffy chat` with `--retry auto` stop when consecutive attempts repeat the reviewed draft and critique. The final journal records the reason (#1).
+
 ## v0.1.0-alpha.8 — first-run setup, grounded chat, and session memory
 
 - Run `graffy` from a fresh terminal to choose a provider and model or try an

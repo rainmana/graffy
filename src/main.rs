@@ -110,7 +110,7 @@ enum Command {
         #[arg(long)]
         journal: Option<PathBuf>,
         /// Retry failed runs with the judge's critique fed back as repair
-        /// context: a number of extra attempts, or 'auto' (bounded — 3).
+        /// context. Give a count or 'auto' (up to 3, stops on a repeated draft and critique).
         #[arg(long)]
         retry: Option<String>,
         /// Continue an existing coordination session: boundary exchanges
@@ -133,7 +133,7 @@ enum Command {
         /// Use offline echo for the answer. Explicit embedding or decider routing still contacts its endpoint.
         #[arg(long)]
         offline: bool,
-        /// Extra automatic attempts per turn: a number, or 'auto' (3).
+        /// Extra attempts per turn. Give a count or 'auto' (up to 3, stops on a repeated draft and critique).
         #[arg(long)]
         retry: Option<String>,
         /// Resume an existing session instead of starting a new one.
@@ -680,9 +680,6 @@ async fn resolve_spec(spec_arg: &str) -> anyhow::Result<String> {
     );
 }
 
-/// 'auto' retry cap — bounded by design, like every loop in graffy.
-const DEFAULT_AUTO_RETRIES: u32 = 3;
-
 #[allow(clippy::too_many_arguments)]
 async fn run_graph(
     spec_arg: String,
@@ -698,9 +695,9 @@ async fn run_graph(
     let spec = GraphSpec::from_toml_str(&spec_text)?;
     // Validate before starting any provider or MCP transport.
     graffy_core::graph::CompiledGraph::compile(&spec)?;
-    let max_attempts = max_attempts_from(retry.as_deref())?;
+    let retry_policy = turn::RetryPolicy::parse(retry.as_deref())?;
     let context_limits = context_limits()?;
-    if tui && (max_attempts > 1 || session.is_some() || correction) {
+    if tui && (retry_policy.max_attempts() > 1 || session.is_some() || correction) {
         anyhow::bail!(
             "--retry, --session and --correction require plain CLI mode; `graffy chat --tui` is the interactive view"
         );
@@ -743,7 +740,7 @@ async fn run_graph(
         correction,
         session,
         history,
-        max_attempts,
+        retry_policy,
         journal,
         runs_dir: runs_dir(),
         started: turn_started,
@@ -806,20 +803,6 @@ async fn run_graph(
         runner.session_id().unwrap_or_default()
     );
     Ok(())
-}
-
-/// `--retry` → total attempts per turn (the first attempt plus retries).
-fn max_attempts_from(retry: Option<&str>) -> anyhow::Result<u32> {
-    let retries = match retry {
-        None => 0,
-        Some("auto") => DEFAULT_AUTO_RETRIES,
-        Some(n) => n
-            .parse::<u32>()
-            .map_err(|_| anyhow::anyhow!("--retry takes a number or 'auto', got '{n}'"))?,
-    };
-    retries
-        .checked_add(1)
-        .ok_or_else(|| anyhow::anyhow!("--retry is too large"))
 }
 
 /// Parse the global and per-tier limits on continued-turn input (ADR-0014).
@@ -1038,7 +1021,7 @@ async fn chat(
     })?;
     let spec = GraphSpec::from_toml_str(&spec_text)?;
     graffy_core::graph::CompiledGraph::compile(&spec)?;
-    let max_attempts = max_attempts_from(retry.as_deref())?;
+    let retry_policy = turn::RetryPolicy::parse(retry.as_deref())?;
     // A bad limit stops the chat before it starts, not at the first long turn.
     let context_limits = context_limits()?;
     if let Some((history, session_graph, unconfirmed)) = &resumed {
@@ -1086,7 +1069,7 @@ async fn chat(
             .collect();
         let session = chat_tui(
             graphs,
-            max_attempts,
+            retry_policy,
             context_limits,
             invoker,
             model_progress,
@@ -1230,7 +1213,7 @@ async fn chat(
             correction,
             session: session.clone(),
             history,
-            max_attempts,
+            retry_policy,
             journal: None,
             runs_dir: runs_dir(),
             started: std::time::Instant::now(),
@@ -2499,6 +2482,9 @@ fn replay(journal: PathBuf, list_events: bool) -> anyhow::Result<()> {
     println!("run      : {}", summary.run_id);
     println!("graph    : {}", summary.graph_name);
     println!("status   : {:?}", summary.status);
+    if summary.stopped_on_repeated_review {
+        println!("{}", graffy_core::exec::RetryReview::STOP_REASON);
+    }
     println!("events   : {}", summary.event_count);
     println!(
         "IUs {} | evidence {} | failures {} | repairs {} | model calls {} | routing {}",
@@ -3049,7 +3035,7 @@ fn decider_from_env(progress: ModelProgress) -> anyhow::Result<graffy_core::rout
 /// runner. Returns the session to resume, if any turn ran.
 async fn chat_tui(
     graphs: Arc<ChatGraphs>,
-    max_attempts: u32,
+    retry_policy: turn::RetryPolicy,
     context_limits: ContextLimits,
     invoker: Arc<dyn ModelInvoker>,
     model_progress: ModelProgress,
@@ -3137,7 +3123,7 @@ async fn chat_tui(
                     correction: turn.correction,
                     session,
                     history,
-                    max_attempts,
+                    retry_policy,
                     journal: None,
                     runs_dir: runs_dir(),
                     started: std::time::Instant::now(),
