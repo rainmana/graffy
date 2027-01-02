@@ -8,6 +8,11 @@
   override. Omitted limits leave length to the provider; graph usage accounting
   still applies after the call. See [ADR-0018](docs/adr/0018-provider-output-policy.md).
 
+- CLI and Ratatui chat can query one explicitly selected TinyBrain notebook
+  with `--tinybrain SERVER/ENGAGEMENT_UUID`. Each turn checks the notebook,
+  retrieves up to three original text observations and adds citations before
+  review. [Try it offline](README.md#ask-a-tinybrain-notebook-unreleased).
+
 ## v0.1.0-alpha.8 — first-run setup, grounded chat, and session memory
 
 - Run `graffy` from a fresh terminal to choose a provider and model or try an

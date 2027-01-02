@@ -150,7 +150,7 @@ $ graffy chat --offline --tui      # full-screen conversation view
 
 Drop `--offline` once [model tiers are bound](#live-model-configuration). With `graffy chat`, each message runs the built-in conversation graph as its own journaled run in the session. Add `--route` to enable routing or `--graph <ID|PATH>` to pin a graph.
 
-- **Follow-ups carry history.** Later messages receive the earlier visible exchanges. `graffy chat --session <ID>` resumes a conversation: it reprints the recorded transcript and re-executes nothing. Resuming without `--graph` stays on the session's own graph.
+- **Follow-ups carry history.** Later messages receive the earlier visible exchanges. `graffy chat --session <ID>` reprints the recorded transcript without rerunning the graph. Resuming without `--graph` stays on the session's own graph. [Notebook chats](#ask-a-tinybrain-notebook-unreleased) also require the original TinyBrain engagement.
 - **Answers appear only after release.** A turn that fails says that no answer was released, and the chat carries on. Plain chat then exits nonzero when it ends.
 - **`--retry <N|auto>`** allows automatic extra attempts per turn, inside that turn's shared budget.
 - **Piped input works** in plain chat: each line is a message, and end-of-input leaves. Piped lines are never read as approvals — with non-terminal input an approval gate is abandoned and nothing is released. `--tui` needs a real terminal.
@@ -528,6 +528,42 @@ GRAFFY_RESEARCH_TOOL=fixture/echo graffy chat --offline
 In PowerShell, set `$env:GRAFFY_RESEARCH_TOOL = 'fixture/echo'` before starting chat. The fixture returns `fixture-echo:` followed by your message. `--offline` selects the echo **model**; an explicitly bound MCP tool still runs. Leave the variable unset for ordinary chat.
 
 Graffy checks the tool's live read-only annotation before each lookup. It puts the message into the tool's one required string field (or its sole string field if all fields are optional). A successful text or structured JSON result up to 16 KiB becomes an L1 observation linked to the draft. A failed lookup stops the turn before drafting. A custom graph can opt in with `source = "mcp.research"` on its research node and `context_roles = "research-result"` on its model node.
+
+### Ask a TinyBrain notebook (unreleased)
+
+Use a dedicated [TinyBrain v4](https://github.com/rainmana/tinybrain) notebook
+containing material you can share with your configured draft and review providers.
+The following PowerShell example uses a new, disposable notebook and the offline
+echo model. Run it with both executables on PATH, from a directory whose absolute
+path has no spaces. Graffy's current `--stdio` registration splits on whitespace.
+
+```powershell
+$notes = Join-Path $PWD "graffy-notes"
+tinybrain --data-dir $notes init
+"The cobalt delivery moved to Thursday." | tinybrain --data-dir $notes observation put delivery --source "Shift log"
+$id = (tinybrain --data-dir $notes observation show delivery | ConvertFrom-Json).engagement_id
+graffy mcp add notebook --stdio "tinybrain --data-dir $notes mcp" --no-facades --skip-interview
+graffy chat --offline --tinybrain "notebook/$id"
+```
+
+Ask **When is the cobalt delivery?** Add `--tui` for Ratatui. Omit `--offline`
+for configured models. The offline echo shows the evidence verbatim. Each
+message, including a correction or `/chat`, searches that notebook. Only the
+current message goes to search. Both models see the selected notes and the
+usual conversation context. The journal and local database retain evidence.
+
+Graffy checks the engagement UUID, then reads up to three matching text originals.
+It checks their IDs, attribution, timestamps, lengths and SHA-256 hashes, and
+adds a numbered source list **before** review. A hash verifies the bytes.
+Review still has to decide whether they support the answer. Empty searches,
+oversized results (16 KiB research limit), missing tools and unverifiable
+originals stop before drafting. Try narrower search terms if needed.
+
+Use the printed resume command with the same notebook UUID. Opening the
+transcript alone sends no query. Start a new chat to change notebooks or
+return to ordinary chat. This mode excludes `--route` and `--graph` and
+ignores `GRAFFY_RESEARCH_TOOL`. No TinyBrain writes are requested.
+See [ADR-0019](docs/adr/0019-tinybrain-recall.md).
 
 ## TUI controls
 

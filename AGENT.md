@@ -129,18 +129,16 @@ Canonical detail lives in GitHub Issues. The order below is the tie-breaker when
 two issues compete; it keeps parallel agents from all chasing features while the
 core live path is still rough. Distribution is deliberately last.
 
-- **P0 — make the live path trustworthy.** #30 context policy for long
-  conversations; #32 live-provider end-to-end smoke; #35 abandoned-approval
-  stdin swallow; #34 quiet plain-CLI logging.
-- **P1 — make it do real work.** #31 give `research` a real behavior (grounding /
-  MCP evidence reachable from conversation); #33 token streaming / visible
-  progress.
-- **P2 — robustness and honesty.** #36 store WAL/busy_timeout; #38 decider
-  timeout; #37 refresh ARCHITECTURE.md; #3 C4 Lessons + `graffy lessons`.
+- **P0 — make the live path trustworthy.** Keep provider settings, retry
+  limits, approval, cancellation and delivery checks green. Verify the
+  released TinyBrain server against a disposable notebook in both interfaces.
+- **P1 — make recall auditable.** Follow the [roadmap](docs/ROADMAP.md#after-alpha8)
+  for scoped handoffs and portable journal bundles (#6).
+- **P2 — evaluate execution.** Measure repair convergence (#1), critique
+  quality (#2), human calibration (#4) and cost (#5).
 - **P3 — distribution (tabled by the owner 2026-11-19; not blockers).** #28
   Homebrew tap, then #12 / PR #29 signing, then #25 docs site.
-- **P4 — the long tail the owner keeps adding.** #17 routing follow-ons; #7/#8;
-  #9/#11; #10; #1–#6; #13/#14.
+- **P4 — further projects.** #17 routing follow-ons, #7/#8, #9/#11, #10 and #13/#14.
 
 **Definition of "solid enough to hand to people":** a stranger can install, bind
 a model, hold a long multi-turn conversation that uses a tool, cancel and resume
@@ -167,7 +165,13 @@ critical path.
   mandatory. Apple signing/notarization is tabled (he has a paid Apple
   Developer membership) — see ROADMAP.
 
-## Where the project is (alpha.7, 2026-11-16)
+## Where the project is (after alpha.8)
+
+See [the roadmap](docs/ROADMAP.md#after-alpha8) for the current milestones
+and [the changelog](CHANGELOG.md) for the release boundary. Terminal chat,
+routing, setup, research, live progress and verified compaction shipped in
+alpha.8. Read-only TinyBrain chat is described in
+[ADR-0019](docs/adr/0019-tinybrain-recall.md).
 
 - Runtime, journals, provider adapters, MCP facades, graphification, store and
   Ratatui inspection work. The graph loop is serial; general branch/join scheduling
