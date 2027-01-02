@@ -18,6 +18,51 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::*;
 
+const BASE: Color = Color::Rgb(13, 16, 23);
+const PANEL: Color = Color::Rgb(21, 27, 38);
+const EDGE: Color = Color::Rgb(63, 76, 95);
+const INK: Color = Color::Rgb(226, 234, 245);
+const MUTED: Color = Color::Rgb(163, 177, 199);
+const CYAN: Color = Color::Rgb(94, 224, 224);
+const MAGENTA: Color = Color::Rgb(239, 154, 234);
+const AMBER: Color = Color::Rgb(255, 202, 117);
+
+fn bold(color: Color) -> Style {
+    Style::new().fg(color).add_modifier(Modifier::BOLD)
+}
+
+fn single_line(text: &str) -> String {
+    clean(text).replace('\n', " ")
+}
+
+pub const CHAT_HELP: &str = "/chat <text>      Skip routing for one message
+/correct <text>   Correct an earlier message
+/session          Show the session ID and handoff command
+/new              Start fresh without earlier messages
+/quit             Leave chat
+Run graffy sessions in your shell to find saved conversations.";
+
+pub fn session_help(session: Option<&str>) -> String {
+    match session {
+        Some(id)
+            if id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') =>
+        {
+            format!(
+                "Export this chat in your shell\ngraffy handoff {id} --json\nReview the transcript for private data before sharing."
+            )
+        }
+        Some(id) => format!(
+            "Session {}. Use graffy handoff with the quoted ID.",
+            single_line(id)
+        ),
+        None => {
+            "Send a message to start a session. Find earlier chats with graffy sessions.".into()
+        }
+    }
+}
+
 /// One submitted message.
 pub struct ChatTurn {
     pub prompt: String,
@@ -63,6 +108,7 @@ enum Action {
         plain: bool,
     },
     NewSession,
+    Session,
     /// Stop the turn in flight.
     Cancel,
     Quit,
@@ -82,6 +128,7 @@ struct ChatState {
     /// Lines scrolled up from the newest line (0 = following the bottom).
     scroll_back: u16,
     busy: bool,
+    trace: Option<bool>,
     hint: Option<String>,
 }
 
@@ -102,11 +149,12 @@ impl ChatState {
         for (actor, content) in history {
             match actor.as_str() {
                 "human" => chat.push(Who::Human, "you", content),
+                "correction" => chat.push(Who::Human, "you · correction", content),
                 _ => chat.push(Who::Ai, "graffy · earlier response", content),
             }
         }
-        for notice in notices {
-            chat.push(Who::Note, "note", notice);
+        if !notices.is_empty() {
+            chat.push(Who::Note, "note", &notices.join("\n"));
         }
         chat
     }
@@ -206,6 +254,14 @@ impl ChatState {
         Action::None
     }
 
+    fn show_trace(&self, width: u16, height: u16) -> bool {
+        self.trace.unwrap_or(width >= 104 && height >= 22)
+    }
+
+    fn toggle_trace(&mut self, width: u16, height: u16) {
+        self.trace = Some(!self.show_trace(width, height));
+    }
+
     fn submit(&mut self) -> Action {
         let text = self.input.trim().to_owned();
         if text.is_empty() {
@@ -226,6 +282,13 @@ impl ChatState {
         self.input.clear();
         self.cursor = 0;
         self.hint = None;
+        if text == "/help" {
+            self.push(Who::Note, "commands", CHAT_HELP);
+            return Action::None;
+        }
+        if text == "/session" {
+            return Action::Session;
+        }
         if text == "/new" {
             self.push(
                 Who::Note,
@@ -262,18 +325,35 @@ impl ChatState {
     /// word — never color alone.
     fn lines(&self, width: u16) -> Vec<Line<'static>> {
         let mut out = Vec::new();
+        if self.entries.iter().all(|entry| entry.who == Who::Note) && !self.busy {
+            out.extend([
+                Line::default(),
+                Line::styled("  What are you working on?", bold(INK)),
+                Line::default(),
+            ]);
+            for line in wrap(
+                "Paste a failing test, ask for a code review, or compare two approaches. Include the code you want Graffy to see.",
+                width.saturating_sub(4) as usize,
+            ) {
+                out.push(Line::styled(format!("  {line}"), Style::new().fg(MUTED)));
+            }
+            out.push(Line::default());
+        }
         for entry in &self.entries {
             let (glyph, color) = match entry.who {
-                Who::Human => ("▸", Color::Cyan),
-                Who::Ai => ("◂", Color::Green),
-                Who::Note => ("!", Color::Yellow),
+                Who::Human => ("▸", CYAN),
+                Who::Ai => ("◂", MAGENTA),
+                Who::Note => ("!", AMBER),
             };
             out.push(Line::from(Span::styled(
-                format!("{glyph} {}", entry.label),
-                Style::new().fg(color).add_modifier(Modifier::BOLD),
+                format!(" {glyph} {}", single_line(&entry.label)),
+                bold(color),
             )));
-            for line in wrap(&entry.text, width.saturating_sub(2) as usize) {
-                out.push(Line::from(format!("  {line}")));
+            for line in wrap(&entry.text, width.saturating_sub(4) as usize) {
+                out.push(Line::from(vec![
+                    Span::styled(" │ ", Style::new().fg(color)),
+                    Span::raw(line),
+                ]));
             }
             out.push(Line::default());
         }
@@ -423,6 +503,9 @@ where
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let result: Result<()> = async {
         loop {
+            // Check completion before draining. A turn finishing during the
+            // drain may send its final frames just after try_recv returns.
+            let finished = active.as_ref().is_some_and(|t| t.task.is_finished());
             if let Some(turn) = &mut active {
                 while let Ok(frame) = turn.tap.try_recv() {
                     if let Some(wire::run_event::Event::RunStarted(manifest)) = &frame.event {
@@ -444,7 +527,7 @@ where
                     });
                 }
             }
-            if active.as_ref().is_some_and(|t| t.task.is_finished()) {
+            if finished {
                 let turn = active.take().expect("checked above");
                 ui.approval = None;
                 chat.busy = false;
@@ -520,6 +603,10 @@ where
                             );
                         }
                         Action::None
+                    } else if key.code == KeyCode::F(2) {
+                        let area = terminal.size()?;
+                        chat.toggle_trace(area.width, area.height);
+                        Action::None
                     } else {
                         chat.on_key(key)
                     }
@@ -540,7 +627,11 @@ where
                         );
                     }
                 }
+                Action::Session => {
+                    chat.push(Who::Note, "session", &session_help(session.as_deref()))
+                }
                 Action::NewSession => {
+                    app = AppState::default();
                     new_session();
                     session = None;
                 }
@@ -557,6 +648,9 @@ where
                     correction,
                     plain,
                 } => {
+                    app = AppState::default();
+                    ui.node_list = ListState::default();
+                    ui.detail_scroll = 0;
                     let (tap_tx, tap) = tokio::sync::mpsc::unbounded_channel();
                     let cancellation = Cancellation::default();
                     let task = tokio::spawn(start(
@@ -598,6 +692,114 @@ where
     result
 }
 
+fn trace_status(app: &AppState, busy: bool) -> &'static str {
+    if !busy && app.status.is_none() {
+        "incomplete"
+    } else {
+        status_word(app.status)
+    }
+}
+
+/// What the tap has recorded for this attempt. No model text or tool payloads.
+fn draw_trace(f: &mut Frame, area: Rect, app: &AppState, busy: bool) {
+    let panel = Block::default()
+        .borders(Borders::LEFT)
+        .border_style(Style::new().fg(EDGE))
+        .style(Style::new().bg(PANEL));
+    let inner = panel.inner(area);
+    f.render_widget(panel, area);
+    let heading = |text| Line::styled(text, bold(CYAN));
+    let muted = |text| Line::styled(text, Style::new().fg(MUTED));
+    let mut lines = vec![heading("  RUN TRACE"), Line::default()];
+    if app.run_id.is_empty() {
+        lines.push(muted(if busy {
+            "  Starting a turn…"
+        } else {
+            "  Waiting for a message"
+        }));
+        lines.extend([
+            Line::default(),
+            Line::raw("  Follow each step here."),
+            Line::raw("  Tab opens run details"),
+            Line::raw("  after the turn ends."),
+            Line::default(),
+            heading("  SHORTCUTS"),
+            Line::default(),
+            Line::raw("  /help      Commands"),
+            Line::raw("  /session   Handoff"),
+            Line::raw("  /new       Fresh chat"),
+        ]);
+    } else {
+        let status = trace_status(app, busy);
+        lines.push(Line::styled(
+            format!("  {status}"),
+            bold(if busy || app.status == Some(wire::RunStatus::Succeeded) {
+                CYAN
+            } else {
+                AMBER
+            }),
+        ));
+        lines.push(Line::default());
+        // Reserve space for counters and the last tool, even on a short screen.
+        let reserve = if app.tool_calls.is_empty() { 10 } else { 11 };
+        let capacity = usize::from(inner.height.saturating_sub(reserve)).max(1);
+        let active = app.nodes.iter().position(|row| {
+            matches!(
+                row.state,
+                wire::NodeState::Running | wire::NodeState::AwaitingApproval
+            )
+        });
+        let start = active
+            .unwrap_or(app.nodes.len().saturating_sub(1))
+            .saturating_sub(capacity - 1);
+        for row in app.nodes.iter().skip(start).take(capacity) {
+            let color = match row.state {
+                wire::NodeState::Running | wire::NodeState::Succeeded => CYAN,
+                wire::NodeState::Failed
+                | wire::NodeState::AwaitingApproval
+                | wire::NodeState::Cancelled => AMBER,
+                _ => MUTED,
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!(
+                        "  {} {:<10} ",
+                        state_glyph(row.state),
+                        state_word(row.state)
+                    ),
+                    Style::new().fg(color),
+                ),
+                Span::raw(single_line(&row.id)),
+            ]));
+        }
+        if app.nodes.len() > capacity {
+            lines.push(muted("  … Tab for all steps"));
+        }
+        lines.extend([
+            Line::default(),
+            Line::raw(format!("  Model calls   {}", app.model_calls)),
+            Line::raw(format!(
+                "  Tokens in/out {}/{}",
+                app.input_tokens, app.output_tokens
+            )),
+            Line::raw(format!("  Tool calls    {}", app.tool_calls.len())),
+        ]);
+        if let Some((name, success)) = app.tool_calls.last() {
+            lines.push(Line::styled(
+                format!(
+                    "  {} {}",
+                    if *success { "OK" } else { "Failed" },
+                    single_line(name)
+                ),
+                Style::new().fg(if *success { CYAN } else { AMBER }),
+            ));
+        }
+        lines.push(Line::default());
+        lines.push(muted("  Latest attempt · Tab details"));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_chat(
     f: &mut Frame,
     spec: &GraphSpec,
@@ -620,7 +822,7 @@ fn draw_chat(
     } else {
         cursor_line
     };
-    let composer_height = (draft.len() as u16).clamp(1, 6) + 2;
+    let composer_height = draft.len().clamp(1, 6) as u16 + 2;
     let modal_height = if ui.approval.is_some() { 10 } else { 0 };
     let [header, body, modal, composer, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -632,33 +834,52 @@ fn draw_chat(
     .areas(f.area());
 
     f.render_widget(
+        Block::default().style(Style::new().bg(BASE).fg(INK)),
+        f.area(),
+    );
+    let (graph, version) = if app.graph_name.is_empty() {
+        (&spec.graph.name, &spec.graph.version)
+    } else {
+        (&app.graph_name, &app.graph_version)
+    };
+    let trace = chat.show_trace(f.area().width, f.area().height);
+    let side = trace && body.width >= 74 && body.height >= 10;
+    f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" graffy chat ", Style::new().add_modifier(Modifier::BOLD)),
-            // Name the graph of the latest run once there is one: with
-            // routing it can differ from the chat's floor graph.
-            Span::raw(if app.graph_name.is_empty() {
+            Span::styled(" graffy chat ", bold(BASE).bg(CYAN)),
+            Span::styled(
+                format!("  {} v{}  ", single_line(graph), single_line(version)),
+                bold(INK),
+            ),
+            Span::styled(
                 format!(
-                    "· {} v{} · session {}",
-                    spec.graph.name,
-                    spec.graph.version,
-                    session.unwrap_or("not started")
-                )
-            } else {
-                format!(
-                    "· {} v{} · session {}",
-                    app.graph_name,
-                    app.graph_version,
-                    session.unwrap_or("not started")
-                )
-            }),
-        ])),
+                    "· session {}",
+                    single_line(session.unwrap_or("not started"))
+                ),
+                Style::new().fg(MUTED),
+            ),
+        ]))
+        .style(Style::new().bg(PANEL)),
         header,
     );
 
+    let body = if side {
+        let [transcript, panel] =
+            Layout::horizontal([Constraint::Min(40), Constraint::Length(32)]).areas(body);
+        draw_trace(f, panel, app, chat.busy);
+        transcript
+    } else {
+        body
+    };
     let lines = chat.lines(body.width);
-    let overflow = (lines.len() as u16).saturating_sub(body.height);
-    let back = chat.scroll_back.min(overflow);
-    f.render_widget(Paragraph::new(lines).scroll((overflow - back, 0)), body);
+    let overflow = lines.len().saturating_sub(body.height as usize);
+    let back = usize::from(chat.scroll_back).min(overflow);
+    let visible: Vec<_> = lines
+        .into_iter()
+        .skip(overflow - back)
+        .take(body.height as usize)
+        .collect();
+    f.render_widget(Paragraph::new(visible), body);
 
     if ui.approval.is_some() {
         draw_modal(
@@ -676,16 +897,21 @@ fn draw_chat(
         .min(draft.len().saturating_sub(visible));
     let window = &draft[first..(first + visible).min(draft.len())];
     f.render_widget(
-        Paragraph::new(window.join("\n")).block(Block::default().borders(Borders::ALL).title(
-            if chat.busy {
-                " message (a turn is running) "
-            } else {
-                " message "
-            },
-        )),
+        Paragraph::new(window.join("\n")).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(ratatui::widgets::BorderType::Rounded)
+                .border_style(Style::new().fg(CYAN))
+                .style(Style::new().bg(PANEL))
+                .title(if chat.busy {
+                    " message (a turn is running) "
+                } else {
+                    " message "
+                }),
+        ),
         composer,
     );
-    if ui.approval.is_none() {
+    if ui.approval.is_none() && composer.width > 2 && composer.height > 2 {
         f.set_cursor_position((
             composer.x + 1 + (cursor_col as u16).min(composer.width.saturating_sub(3)),
             composer.y + 1 + (cursor_line - first) as u16,
@@ -706,13 +932,30 @@ fn draw_chat(
         }
         (None, false) => " ready".into(),
     };
+    let shortcuts = if trace && !side {
+        if app.run_id.is_empty() {
+            " F2 hide trace · Waiting for a message".to_owned()
+        } else {
+            format!(
+                " F2 hide · {} · Model calls {} · Tools {} · Tab details",
+                trace_status(app, chat.busy),
+                app.model_calls,
+                app.tool_calls.len()
+            )
+        }
+    } else {
+        format!(
+            " Enter send · F2 {}trace · Tab details · /help · Ctrl-C stop or quit",
+            if side { "hide " } else { "" }
+        )
+    };
     f.render_widget(
         Paragraph::new(vec![
-            Line::from(Span::styled(status, Style::new().fg(Color::Yellow))),
-            Line::from(Span::styled(
-                " Enter send · wheel / ↑↓ / Ctrl-U Ctrl-D scroll · Tab run details · /new · /correct <text> · Ctrl-C stop turn / quit",
-                Style::new().fg(Color::DarkGray),
-            )),
+            Line::styled(
+                single_line(&status),
+                Style::new().fg(if chat.hint.is_some() { AMBER } else { CYAN }),
+            ),
+            Line::styled(shortcuts, Style::new().fg(MUTED)),
         ]),
         footer,
     );
@@ -853,6 +1096,64 @@ mod tests {
         for (width, height) in [(20, 6), (4, 3), (1, 1)] {
             render(width, height);
         }
+    }
+
+    #[test]
+    fn trace_tracks_the_current_attempt_without_exposing_drafts_or_changing_input() {
+        let spec =
+            GraphSpec::from_toml_str(include_str!("../../../../graphs/conversation.default.toml"))
+                .unwrap();
+        let mut chat = ChatState::default();
+        chat.on_paste("draft 🦀");
+        chat.busy = true;
+        let mut app = AppState::default();
+        app.seed_from_spec(&spec);
+        app.apply(&wire::RunEvent {
+            run_id: "run_test".into(),
+            event: Some(wire::run_event::Event::ToolCall(wire::ToolCallRecord {
+                tool_name: "notes/search".into(),
+                success: false,
+                error: "PRIVATE ERROR".into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+        app.apply(&wire::RunEvent {
+            run_id: "run_test".into(),
+            event: Some(wire::run_event::Event::IuRecorded(
+                graffy_proto::mcw::v1::InformationUnit {
+                    payload_text: "PRIVATE DRAFT".into(),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        });
+        let render = |chat: &ChatState, width, height| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|f| draw_chat(f, &spec, None, chat, &app, &UiState::new(View::Inspect)))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        let screen = render(&chat, 112, 26);
+        assert!(screen.contains("RUN TRACE") && screen.contains("Failed notes/search"));
+        assert!(!screen.contains("PRIVATE"));
+        chat.toggle_trace(112, 26);
+        assert!(!render(&chat, 112, 26).contains("RUN TRACE"));
+        chat.toggle_trace(60, 14);
+        assert!(render(&chat, 60, 14).contains("Tools 1"));
+        assert!(render(&chat, 80, 24).contains("RUN TRACE"));
+        render(&chat, 1, 1);
+        assert_eq!(chat.input, "draft 🦀");
+        assert_eq!(chat.cursor, chat.input.len());
+        assert!(chat.busy);
     }
 
     #[test]

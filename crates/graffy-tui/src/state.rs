@@ -61,6 +61,7 @@ pub struct AppState {
     pub failure_count: usize,
     pub repair_count: usize,
     pub model_calls: usize,
+    pub tool_calls: Vec<(String, bool)>,
     pub routing_decisions: usize,
     pub max_escalation: u32,
     pub input_tokens: u64,
@@ -352,6 +353,7 @@ impl AppState {
                 .to_owned();
             }
             Some(Event::ToolCall(t)) => {
+                self.tool_calls.push((t.tool_name.clone(), t.success));
                 self.feed(seq, format!("{}: tool call {}", t.node_id, t.tool_name));
                 self.inspect(
                     &t.node_id.clone(),

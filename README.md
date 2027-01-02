@@ -7,7 +7,7 @@
 
 # graffy
 
-**A terminal-native runtime for inspectable, durable agent graphs.**
+**Chat with AI in your terminal. See what ran, check the sources and pick up where you left off.**
 
 Every prompt, chat message, imported skill, tool call, and approval runs through a compiled TOML graph and produces an append-only run journal.
 
@@ -24,6 +24,23 @@ Every prompt, chat message, imported skill, tool call, and approval runs through
 Start Graffy, choose a model or try the demo, and send a message. You can see which graph handled it, inspect the run journal, and resume the conversation in a new process.
 
 </div>
+
+## Try a developer workflow
+
+**Source builds after alpha.8** add session search, handoffs and a live trace in chat. The alpha.8 downloads below predate these features.
+
+Run `graffy` and choose a model or the echo demo. Try asking “What are the pros and cons of caching API responses?” Press **F2** to toggle the run trace and **Tab** after the answer to inspect the steps. Type `/correct Cache only public responses` to keep that correction with the conversation. The demo repeats input so you can try the workflow without a model key.
+
+Type `/session` for the export command, then `/quit`. Back in your shell, try the following commands with the ID from the first one.
+
+```console
+$ graffy sessions "caching"
+$ graffy handoff <ID>
+$ graffy handoff <ID> --json > handoff.json
+$ graffy chat --session <ID> --tui --route --offline
+```
+
+Omit `--offline` for a configured live model. Graffy reads code you paste into chat. It does not automatically read your working directory.
 
 ## At a glance
 
@@ -161,11 +178,21 @@ Inside a chat:
 | --- | --- |
 | `/correct <text>` | Sends a declared human correction (needs an earlier turn) |
 | `/chat <text>` | Sends one message as plain conversation, skipping routing |
-| `/new` | TUI only: starts a fresh conversation |
+| `/help` | Shows chat commands locally |
+| `/session` | Shows how to export this conversation in your shell |
+| `/new` | Starts fresh without carrying earlier messages into the next turn |
 | `/quit` or end-of-input | Leaves |
 | `Ctrl-C` | Stops the running turn; when idle, leaves |
 
 During a model call, chat and run show the step, elapsed seconds, and the number of text bytes received so far. The decision-model router shows elapsed time while it waits for its single reply. Plain terminals print progress to stderr. The answer appears after the graph releases it.
+
+### Find a chat or hand it to another client
+
+`graffy sessions` shows the ten most recent conversations. Pass a case-insensitive substring to find a prompt, correction or ID. The preview shows the newest matching request per chat. Use `--limit 5` to shorten the list or `--json` for scripts. Discovery scans journals locally, including custom paths in the index. An unreadable journal produces a warning.
+
+`graffy handoff <ID>` prints the conversation and recorded attempts. It keeps corrections separate, includes only delivered answers, and leaves out approval exchanges, private drafts and internal retry feedback. The [versioned JSON format](docs/adr/0019-chat-handoff.md) links messages and tool receipts to local journal events. Run `graffy replay journal://<run-id>/<sequence>` with a link from the export to check its source on the original machine. Add `--tui` to open the full run inspector.
+
+**Review before sharing.** The transcript may contain secrets or quoted tool output. The export writes to stdout and sends nothing to another client. Keep the original journals for replay. A handoff stops if the session loader detects missing, replaced or incomplete records.
 
 ### Routing messages onto graphs
 
@@ -337,6 +364,8 @@ Global option: `-v` enables debug logs and `-vv` enables trace logs. Without it,
 | --- | --- | --- |
 | `graffy` | Opens chat with phrase routing, using the full-screen composer in a terminal | — |
 | `graffy tui` | Opens the journal browser | — |
+| `graffy sessions [QUERY]` | Find chats by prompt, correction or ID | `--limit <N>`, `--json` |
+| `graffy handoff <ID>` | Print a conversation and its recorded sources | `--json` |
 | `graffy setup` | Chooses a default model and opens chat, or starts a one-session echo demo | — |
 | `graffy init` | Creates the graffy home, run directory, database, and built-in graph records | — |
 | `graffy doctor` | Shows version, data paths, store counts, tier bindings, and credential presence | — |
@@ -538,6 +567,7 @@ Graffy checks the tool's live read-only annotation before each lookup. It puts t
 | `Enter` | Send the message. While a turn is running, the draft is kept instead of sent |
 | Mouse wheel, `↑` / `↓` | Scroll the transcript |
 | `Ctrl-U` / `Ctrl-D`, `PageUp` / `PageDown` | Scroll half a page |
+| `F2` | Toggle the live trace. It opens automatically at 104 columns by 22 rows or larger and uses a compact status line when space is tight |
 | `Tab` | Open read-only run details for the latest run (`q` returns) |
 | `Ctrl-A` / `Ctrl-R` | Approve / reject when an approval is showing |
 | `Ctrl-C` | Stop the running turn; when idle, quit |
@@ -633,7 +663,7 @@ Normal executor runs can journal the graph ID/version, graffy version, graph-spe
 - Token counts are accounted after calls; a remaining output-token request is not a hard bound on total input plus output. Provider pricing tables and real USD spend accounting are still open.
 - Conversation compaction can shorten repeated lines. Distinct text may still exceed the smallest applicable tier limit and stop a continued turn.
 - Bare `graffy` starts phrase-routed chat. An explicit `graffy chat` enables routing with `--route`. `graffy run` runs the graph you name.
-- The chat TUI is deliberately plain: no click-to-select, no multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. The release workflow exercises first-run chat in a pseudo-terminal on Linux and macOS. Windows Terminal and WSL layout still need verification.
+- The chat TUI has no click-to-select or multi-line cursor movement with `↑` / `↓` (those scroll the transcript), and with `--retry` its run details show only the latest attempt. The release workflow exercises first-run chat in a pseudo-terminal on Linux and macOS. Windows Terminal and WSL layout still need verification.
 - MCP is stdio-only, and its stored argument tail is space-separated; complex shell quoting is not preserved as a shell would preserve it.
 - Existing `--journal` paths are rejected. Legacy responses without delivery receipts remain inspectable but are excluded from confirmed conversation history.
 - The TUI may show overlapping text under some Windows Terminal/WSL resize and glyph-width combinations; see [Known Issues](docs/KNOWN-ISSUES.md).

@@ -330,9 +330,15 @@ fn custom_journal_continuation_hydrates_and_explicit_correction_opens_episode() 
     );
     session(&next);
     assert!(text(&next).contains("ZEPHYR"));
+    let listed = h.run(&["sessions", "zephyr"], "");
+    assert!(text(&listed).contains(&ses));
     let rated = h.run(&["rate", &ses, "--rater", "fixture"], "\n");
     assert!(rated.status.success());
     assert!(text(&rated).contains("right-censored"));
+    let handoff = h.run(&["handoff", &ses, "--json"], "");
+    let data: serde_json::Value = serde_json::from_slice(&handoff.stdout).unwrap();
+    assert_eq!(data["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(data["messages"][0]["content"], "ZEPHYR");
     let rating = h
         .journals()
         .into_iter()

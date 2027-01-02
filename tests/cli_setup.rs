@@ -175,3 +175,35 @@ fn redirected_input_never_enters_setup_or_reads_a_credential() {
             .success()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn chat_shortcuts_and_toggling_trace_do_not_dispatch_a_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let output = terminal(
+        home.path(),
+        &["chat", "--offline", "--tui"],
+        &[
+            "expect=graffy chat",
+            "expect=RUN TRACE",
+            "expect=ready",
+            "send=/help\r",
+            "expect=conversations.",
+            "send=/session\r",
+            "expect=Send",
+            "send=unsent draft",
+            "send=\x1bOQ",
+            "send=\x1bOQ",
+            "expect=RUN TRACE",
+            "interrupt",
+        ],
+    );
+    assert!(!output.contains("resume this chat:"));
+    assert!(
+        std::fs::read_dir(home.path().join("runs"))
+            .into_iter()
+            .flatten()
+            .next()
+            .is_none()
+    );
+}

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Find chats with `graffy sessions`, export delivered conversations with
+  `graffy handoff <ID> [--json]`, and follow indexed journal links with
+  `graffy replay`. See [ADR-0019](docs/adr/0019-chat-handoff.md).
+- Toggle the live chat trace with F2. Both chat interfaces support `/help`,
+  `/session` and `/new`. Resume commands preserve `--offline`.
+
 - Optional output limits now use provider defaults instead of forcing 4,096 on
   every model. Anthropic's required limit is discovered through its Models API.
   `GRAFFY_MAX_OUTPUT_TOKENS_<TIER>` accepts `auto`, `omit`, or a positive integer

@@ -543,20 +543,29 @@ impl Store {
         Ok(out)
     }
 
-    /// Locate a session's journals, including explicitly chosen output paths.
-    pub async fn session_journal_paths(&self, session: &str) -> Result<Vec<String>, MemoryError> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT journal_path FROM runs WHERE session_id = ?1 ORDER BY started_at, run_id",
-                libsql::params![session],
-            )
-            .await?;
+    /// Locate indexed journals, including explicitly chosen output paths.
+    pub async fn indexed_journals(
+        &self,
+        session: Option<&str>,
+    ) -> Result<Vec<(String, String)>, MemoryError> {
+        let mut rows = self.conn.query(
+            "SELECT run_id, journal_path FROM runs WHERE ?1 IS NULL OR session_id = ?1 ORDER BY started_at, run_id",
+            libsql::params![session],
+        ).await?;
         let mut paths = Vec::new();
         while let Some(row) = rows.next().await? {
-            paths.push(row.get::<String>(0)?);
+            paths.push((row.get(0)?, row.get(1)?));
         }
         Ok(paths)
+    }
+
+    pub async fn session_journal_paths(&self, session: &str) -> Result<Vec<String>, MemoryError> {
+        Ok(self
+            .indexed_journals(Some(session))
+            .await?
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect())
     }
 
     /// Register (upsert) an MCP server binding.

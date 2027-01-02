@@ -22,3 +22,4 @@ Locked decisions, in order. An ADR is superseded only by a newer ADR that names 
 | [0016](0016-confirmed-repair-lessons.md) | Distill explicitly confirmed repairs into graph-revision-specific prompting advice | Implemented |
 | [0017](0017-conversation-compaction.md) | Journaled, lossless conversation compaction under tier pressure | Implemented |
 | [0018](0018-provider-output-policy.md) | Provider defaults for optional output limits; discovery for required limits; explicit overrides | Implemented |
+| [0019](0019-chat-handoff.md) | Local session search, conversation handoffs, journal links and in-chat trace | Implemented |

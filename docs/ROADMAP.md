@@ -3,7 +3,16 @@
 > Canonical TODO tracking lives in [GitHub Issues](https://github.com/rainmana/graffy/issues). This file keeps design
 > breadcrumbs for tabled ideas; when picking up work, check Issues first.
 
-## Current next steps (2026-10-17)
+## After alpha.8
+
+Routed chat, setup, read-only MCP grounding and session continuation shipped in alpha.8. [ADR-0019](adr/0019-chat-handoff.md) adds local session discovery, handoffs and an in-chat trace in source builds.
+
+Two integration candidates for future work are worth testing with disposable workspaces.
+
+- **[TinyBrain v4](https://github.com/rainmana/tinybrain/blob/main/v4/README.md#mcp-stdio)** offers read-only stdio MCP. Start with an explicit notebook and a user-selected TinyBrain receipt for `recall_handoff`. Keep its engagement ID, record revisions and verification results alongside the Graffy tool receipt. Surface changed revisions before using them. A Graffy transcript alone cannot serve as a TinyBrain receipt. Creating a snapshot would need a separately authorized write with a reviewed payload.
+- **[Strandcase](https://github.com/rainmana/strandcase/blob/main/docs/MCP.md)** uses an authenticated Streamable HTTP owner endpoint. Graffy's stdio transport cannot connect directly yet. After [#10](https://github.com/rainmana/graffy/issues/10), start with a scoped read of one selected workspace and keep document and passage references with the result. Keep owner credentials outside graph specs, journals and exports.
+
+## Historical planning (2026-10-17)
 
 See [release readiness](RELEASE-READINESS.md) for the verified source/issue audit,
 release blockers, and remaining MCW work. The phase descriptions below include
