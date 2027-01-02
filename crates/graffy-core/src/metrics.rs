@@ -424,6 +424,14 @@ pub struct AggregateMetrics {
     pub legacy_mode_nonrecurrence_rate: Option<f64>,
 }
 
+/// Keep an unobserved rate distinct from an observed zero.
+fn ratio(count: u64, total: u64) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    Some(count as f64 / total as f64)
+}
+
 impl AggregateMetrics {
     pub fn from_rows(rows: &[RunMetrics]) -> Self {
         let mut a = AggregateMetrics::default();
@@ -488,8 +496,8 @@ impl AggregateMetrics {
             }
         }
         a.runs_with_escalation = esc_runs;
-        a.escalation_success_rate = (esc_runs > 0).then(|| esc_succeeded as f64 / esc_runs as f64);
-        a.baseline_success_rate = (base_runs > 0).then(|| base_succeeded as f64 / base_runs as f64);
+        a.escalation_success_rate = ratio(esc_succeeded, esc_runs);
+        a.baseline_success_rate = ratio(base_succeeded, base_runs);
         a.mean_escalations_per_run = if a.runs > 0 {
             escalations_total as f64 / a.runs as f64
         } else {
@@ -511,12 +519,10 @@ impl AggregateMetrics {
                 }
             }
         }
-        a.mean_attempts_to_converge = (a.groups_converged_after_retry > 0)
-            .then(|| attempts_sum as f64 / a.groups_converged_after_retry as f64);
-        a.repair_run_passed_rate =
-            (a.repairs > 0).then(|| a.repairs_run_passed as f64 / a.repairs as f64);
-        a.legacy_mode_nonrecurrence_rate = (a.legacy_recurrence_assessed > 0)
-            .then(|| a.legacy_mode_not_repeated as f64 / a.legacy_recurrence_assessed as f64);
+        a.mean_attempts_to_converge = ratio(attempts_sum, a.groups_converged_after_retry);
+        a.repair_run_passed_rate = ratio(a.repairs_run_passed, a.repairs);
+        a.legacy_mode_nonrecurrence_rate =
+            ratio(a.legacy_mode_not_repeated, a.legacy_recurrence_assessed);
         a
     }
 }
@@ -534,6 +540,16 @@ pub struct MetricsReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unobserved_rates_are_absent() {
+        let a = AggregateMetrics::from_rows(&[]);
+        assert_eq!(a.escalation_success_rate, None);
+        assert_eq!(a.baseline_success_rate, None);
+        assert_eq!(a.mean_attempts_to_converge, None);
+        assert_eq!(a.repair_run_passed_rate, None);
+        assert_eq!(a.legacy_mode_nonrecurrence_rate, None);
+    }
 
     fn ev(seq: u64, event: Event) -> wire::RunEvent {
         wire::RunEvent {

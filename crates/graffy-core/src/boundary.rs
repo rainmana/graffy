@@ -535,12 +535,21 @@ pub fn project(runs: &[Vec<wire::RunEvent>]) -> BoundaryProjection {
 /// computed ONLY from confirmed external episodes (never internal retries).
 /// `None` when there are no exchanges — a rate over nothing is not 0.
 pub fn r_ev(confirmed_episodes: usize, exchanges: usize) -> Option<f64> {
-    (exchanges > 0).then(|| confirmed_episodes as f64 / (exchanges as f64 / 10.0))
+    if exchanges == 0 {
+        return None;
+    }
+    Some(confirmed_episodes as f64 / (exchanges as f64 / 10.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_rate_distinguishes_missing_exchanges_from_no_repairs() {
+        assert_eq!(r_ev(0, 0), None);
+        assert_eq!(r_ev(0, 1), Some(0.0));
+    }
 
     fn ev(run: &str, seq: u64, event: Event) -> wire::RunEvent {
         wire::RunEvent {
