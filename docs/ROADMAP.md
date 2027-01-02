@@ -1,7 +1,5 @@
 # graffy roadmap
 
-Track individual tasks in [GitHub Issues](https://github.com/rainmana/graffy/issues).
-
 ## Release targets
 
 [Alpha.8](https://github.com/rainmana/graffy/releases/tag/v0.1.0-alpha.8)
@@ -30,16 +28,21 @@ for what has shipped and what is still unreleased.
 These are milestone targets. Native Windows builds remain a low-priority
 distribution follow-up. Test extracted archives on a clean Windows runner.
 
-Desktop/web interfaces are **tabled indefinitely** by owner direction. Ratatui and
-CLI are the only interface work in scope.
-
 The dated sections below record earlier plans.
+
+> Canonical TODO tracking lives in [GitHub Issues](https://github.com/rainmana/graffy/issues). This file keeps design
+> breadcrumbs for tabled ideas; when picking up work, check Issues first.
 
 ## Current next steps (2026-10-17)
 
-The [release audit](RELEASE-READINESS.md) tracked alpha.6 reliability and
-MCW work. The [chat plan](adr/0010-chat-through-graphs.md) and prompt routing
-have since shipped. The phases below record the original design.
+See [release readiness](RELEASE-READINESS.md) for the verified source/issue audit,
+release blockers, and remaining MCW work. The phase descriptions below include
+historical planning; they are not a current implementation checklist.
+
+The [chat plan](adr/0010-chat-through-graphs.md) and prompt routing have since shipped.
+
+Desktop/web interfaces are **tabled indefinitely** by owner direction. Ratatui and
+CLI are the only interface work in scope.
 
 ## Phase 0 — Foundation ✅
 
