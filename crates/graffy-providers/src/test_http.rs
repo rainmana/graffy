@@ -25,6 +25,9 @@ pub(crate) fn serve(
                     Err(err) => panic!("fixture accept failed: {err}"),
                 }
             };
+            // Windows can inherit nonblocking mode from the listener. Give
+            // the client time to send the first bytes and any later chunks.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -61,4 +64,17 @@ pub(crate) fn serve(
         requests
     });
     (url, server)
+}
+
+#[test]
+fn fixture_waits_for_a_split_request_body() {
+    let (url, server) = serve(vec![(200, "{}")]);
+    let mut client = std::net::TcpStream::connect(url.trim_start_matches("http://")).unwrap();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    client.write_all(b"}").unwrap();
+    let requests = server.join().unwrap();
+    assert!(requests[0].ends_with("\r\n\r\n{}"));
 }
