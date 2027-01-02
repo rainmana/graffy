@@ -47,6 +47,16 @@ pub struct Turn {
     pub routed_by: Option<String>,
 }
 
+impl Turn {
+    fn executor(&self) -> Executor {
+        let mut executor = Executor::default();
+        if let Some(notebook) = &self.notebook {
+            notebook.install(&mut executor.registry);
+        }
+        executor
+    }
+}
+
 /// The visible boundary history a turn carries, after the context policy
 /// (ADR-0017). There is no way to hand a turn raw hydrated history: a frontend
 /// has to come through [`TurnHistory::select`], so no frontend can skip the
@@ -208,16 +218,13 @@ impl TurnRunner {
                 .join(format!("{}.journal", graffy_core::id::RunId::generate())),
         };
         on_start(attempt, self.turn.max_attempts);
-        let mut executor = Executor {
+        let executor = Executor {
             tool_invoker: self.turn.tools.clone(),
             cancellation: self.turn.cancellation.clone(),
             remaining_budget: remaining,
             event_tap: self.turn.event_tap.clone(),
-            ..Default::default()
+            ..self.turn.executor()
         };
-        if let Some(notebook) = &self.turn.notebook {
-            notebook.install(&mut executor.registry);
-        }
         let run_kind = if attempt > 1 {
             wire::RunKind::AutomaticRetry
         } else if self.continuing {
