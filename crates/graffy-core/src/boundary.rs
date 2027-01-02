@@ -545,6 +545,12 @@ pub fn r_ev(confirmed_episodes: usize, exchanges: usize) -> Option<f64> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn repair_rate_distinguishes_missing_exchanges_from_no_repairs() {
+        assert_eq!(r_ev(0, 0), None);
+        assert_eq!(r_ev(0, 1), Some(0.0));
+    }
+
     fn ev(run: &str, seq: u64, event: Event) -> wire::RunEvent {
         wire::RunEvent {
             run_id: run.to_owned(),

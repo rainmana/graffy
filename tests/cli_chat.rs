@@ -390,6 +390,210 @@ fn failed_research_releases_no_answer_and_creates_no_source_receipt() {
         assert_eq!(delivered(events), 0);
     }
 }
+const NOTEBOOK: &str = "fixture/05ed3fa0-bed8-44a5-b2de-1bc7cd204733";
+const OTHER: &str = "fixture/20512fc2-aa35-4caf-a750-913e67b10a14";
+
+#[test]
+fn tinybrain_search_retrieves_and_links_only_verified_originals() {
+    let home = Sandbox::new();
+    register_research_fixture(&home, "--notebook");
+    let output = home.chat_env(
+        &["--tinybrain", NOTEBOOK],
+        "first question\nfind café\n",
+        &[("GRAFFY_RESEARCH_TOOL", "unrelated/echo")],
+    );
+    assert!(output.status.success(), "{}", err(&output));
+    let stdout = out(&output);
+    assert!(stdout.contains("Search limit reached"));
+    assert!(stdout.contains(&format!("--offline --tinybrain {NOTEBOOK}")));
+    assert!(!stdout.contains("content_base64"));
+    let runs = home.runs();
+    assert_eq!(runs.len(), 2);
+    let (manifest, events) = &runs[1];
+    assert_eq!(manifest.session_id, runs[0].0.session_id);
+    assert_eq!(delivered(events), 1);
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Some(Event::ToolCall(c)) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls.iter().map(|c| c.node_id.as_str()).collect::<Vec<_>>(),
+        ["scope", "search", "retrieve"]
+    );
+    assert_eq!(
+        calls[1].args_sha256,
+        graffy_core::exec::sha256_hex(
+            serde_json::json!({"query":"find café", "limit":3})
+                .to_string()
+                .as_bytes()
+        )
+    );
+    let docs: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Some(Event::EvidenceRecorded(a))
+                if a.kind == graffy_proto::mcw::v1::EvidenceKind::Document as i32 =>
+            {
+                Some(a)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(docs.len(), 3);
+    assert_eq!(
+        docs[0].content_hash,
+        graffy_core::exec::sha256_hex("cobalt café closed Thursday\r\n".as_bytes())
+    );
+    for role in ["research-result", "draft", "response"] {
+        let iu = events
+            .iter()
+            .find_map(|e| match &e.event {
+                Some(Event::IuRecorded(iu))
+                    if iu.attributes.get("role").is_some_and(|v| v == role) =>
+                {
+                    Some(iu)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.success && iu.evidence_ids.contains(&c.result_evidence_id))
+        );
+        assert!(docs.iter().all(|d| iu.evidence_ids.contains(&d.id)));
+        assert!(iu.payload_text.contains("cobalt café closed Thursday"));
+        if role != "research-result" {
+            assert!(iu.payload_text.contains("[3] \"Lab log\" · \"marble\""));
+        }
+    }
+    let session = manifest.session_id.as_str();
+    for args in [
+        vec!["--session", session],
+        vec!["--session", session, "--tinybrain", OTHER],
+    ] {
+        let blocked = home.chat(&args, "do not send\n");
+        assert!(!blocked.status.success());
+        assert!(err(&blocked).contains("TinyBrain"));
+        assert!(!out(&blocked).contains("closed Thursday"));
+    }
+    let resumed = home.chat(
+        &[
+            "--session",
+            session,
+            "--retry",
+            "auto",
+            "--tinybrain",
+            NOTEBOOK,
+        ],
+        "/quit\n",
+    );
+    assert!(resumed.status.success(), "{}", err(&resumed));
+    assert!(out(&resumed).contains("closed Thursday"));
+    assert!(out(&resumed).contains(&format!(
+        "chat --session {session} --offline --retry auto --tinybrain {NOTEBOOK}"
+    )));
+    assert_eq!(home.runs().len(), 2);
+}
+
+#[test]
+fn tinybrain_invalid_evidence_never_reaches_either_model() {
+    for (option, expected, calls) in [
+        ("--unannotated", "read-only", 0),
+        ("--changed", "read-only", 2),
+        ("--duplicate", "duplicate", 2),
+        ("--no-hits", "no matching", 2),
+        ("--mcp-error", "MCP error", 3),
+        ("--huge", "research limit", 3),
+        ("--binary", "UTF-8", 3),
+        ("--partial", "batch size", 3),
+        ("--wrong-batch", "notebook", 3),
+        ("--foreign", "identity", 3),
+        ("--swapped", "identity", 3),
+        ("--source", "attribution", 3),
+        ("--time", "attribution", 3),
+        ("--corrupt", "SHA-256", 3),
+        ("--bad-size", "byte count", 3),
+        ("--bad-base64", "base64", 3),
+        ("--wrong-scope", "question was not sent", 1),
+    ] {
+        let home = Sandbox::new();
+        register_research_fixture(&home, &format!("--notebook {option}"));
+        let binding = if option == "--wrong-scope" {
+            OTHER
+        } else {
+            NOTEBOOK
+        };
+        let output = home.chat(&["--tinybrain", binding, "--retry", "auto"], "lookup\n");
+        assert!(!output.status.success(), "{option}");
+        assert!(err(&output).contains(expected), "{option} {}", err(&output));
+        let runs = home.runs();
+        assert_eq!(runs.len(), 1);
+        let events = &runs[0].1;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e.event, Some(Event::ToolCall(_))))
+                .count(),
+            calls,
+            "{option}"
+        );
+        assert_eq!(delivered(events), 0);
+        assert!(events.iter().any(|e| matches!(&e.event, Some(Event::RunFinished(r)) if r.status == wire::RunStatus::Failed as i32)));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.event, Some(Event::ModelCall(_))))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(&e.event, Some(Event::EvidenceRecorded(a))
+            if a.kind == graffy_proto::mcw::v1::EvidenceKind::Document as i32))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(&e.event, Some(Event::IuRecorded(iu))
+            if iu.attributes.get("role").is_some_and(|v| v=="research-result")))
+        );
+    }
+}
+
+#[test]
+fn tinybrain_requires_exclusive_explicit_scope_and_read_only_registration() {
+    let home = Sandbox::new();
+    for args in [
+        vec!["--tinybrain", "fixture"],
+        vec!["--tinybrain", NOTEBOOK, "--route"],
+        vec![
+            "--tinybrain",
+            NOTEBOOK,
+            "--graph",
+            "graffy.builtin.conversation",
+        ],
+    ] {
+        assert!(!home.chat(&args, "lookup\n").status.success());
+    }
+    let missing = home.chat(&["--tinybrain", NOTEBOOK], "lookup\n");
+    assert!(err(&missing).contains("not registered"));
+    register_research_fixture(&home, "--notebook --allow-write");
+    let writable = home.chat(&["--tinybrain", NOTEBOOK], "lookup\n");
+    assert!(err(&writable).contains("without --allow-write"));
+    assert!(home.runs().is_empty());
+    let ordinary = home.chat(&[], "ordinary conversation\n");
+    assert!(ordinary.status.success());
+    let blocked = home.chat(
+        &["--session", &session_of(&ordinary), "--tinybrain", NOTEBOOK],
+        "lookup\n",
+    );
+    assert!(err(&blocked).contains("does not belong"));
+    assert_eq!(home.runs().len(), 1);
+}
+
 fn session_of(o: &Output) -> String {
     out(o)
         .lines()

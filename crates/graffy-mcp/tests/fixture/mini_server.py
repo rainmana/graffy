@@ -16,6 +16,11 @@ def send(obj):
 
 
 def main():
+    notebook = "--notebook" in sys.argv
+    if notebook:
+        sys.dont_write_bytecode = True
+        from notebook_fixture import lookup, tools
+    searched = False
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -41,6 +46,9 @@ def main():
         elif method == "notifications/initialized":
             pass  # notification: no response
         elif method == "tools/list":
+            if notebook:
+                send({"jsonrpc": "2.0", "id": mid, "result": {"tools": tools(searched)}})
+                continue
             send({
                 "jsonrpc": "2.0",
                 "id": mid,
@@ -95,6 +103,15 @@ def main():
         elif method == "tools/call":
             params = msg.get("params") or {}
             args = params.get("arguments") or {}
+            if notebook:
+                name = params["name"]
+                reply = lookup(name, args)
+                searched = name == "search_observations"
+                send({"jsonrpc": "2.0", "id": mid, "result": {
+                    "content": [{"type": "text", "text": json.dumps(reply)}],
+                    "isError": name == "read_artifacts" and "--mcp-error" in sys.argv,
+                }})
+                continue
             text = "fixture-echo: " + str(args.get("message", "(no message)"))
             if "--empty" in sys.argv:
                 text = ""

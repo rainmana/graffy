@@ -1,5 +1,35 @@
 # graffy roadmap
 
+## Release targets
+
+[Alpha.8](https://github.com/rainmana/graffy/releases/tag/v0.1.0-alpha.8)
+shipped graph-backed CLI and Ratatui chat, routing, read-only MCP research,
+progress, replay, corrections and verified context compaction. See the
+[current checklist](../README.md#available-in-alpha8) and [changelog](../CHANGELOG.md)
+for what has shipped and what is still unreleased.
+
+1. **Alpha.9 · Evidence-backed notebook chat.** Keep provider defaults and
+   required output limits accurate, stop retries that repeat the same draft
+   and review, and support optional [read-only TinyBrain recall](adr/0020-tinybrain-recall.md).
+   Verify scope, source bytes and citations in both interfaces. A request
+   without usable evidence must explain why no answer was released.
+2. **Alpha.10 · Durable memory.** Add explicit snapshot handoffs with omissions
+   and next steps. Use [TinyBrain's recall_handoff](https://github.com/rainmana/tinybrain/blob/v4.0.0-beta.8/v4/README.md#resume-work-in-another-ai-client)
+   with an independently saved receipt. Recheck pinned evidence each turn.
+   Pair [Graffy #6](https://github.com/rainmana/graffy/issues/6)
+   with [TinyBrain #11](https://github.com/rainmana/tinybrain/issues/11) for
+   portable bundles. Preserve the original journal frames and graph bytes,
+   including delivery receipts after graph completion. Keep private drafts
+   out of default recall. Surface changed evidence for human reassessment.
+3. **Alpha.11 · Execution quality.** Measure retry convergence, evaluate
+   critiques against human calibration, improve graph selection and add
+   provider pricing before claiming meaningful dollar budgets.
+
+These are milestone targets. Native Windows builds remain a low-priority
+distribution follow-up. Test extracted archives on a clean Windows runner.
+
+The dated sections below record earlier plans.
+
 > Canonical TODO tracking lives in [GitHub Issues](https://github.com/rainmana/graffy/issues). This file keeps design
 > breadcrumbs for tabled ideas; when picking up work, check Issues first.
 
@@ -18,24 +48,12 @@ See [release readiness](RELEASE-READINESS.md) for the verified source/issue audi
 release blockers, and remaining MCW work. The phase descriptions below include
 historical planning; they are not a current implementation checklist.
 
-Alpha.6 contains the reliability and MCW-recording fixes described in release
-readiness. The next feature is a chat-like interface in Ratatui and CLI. Every prompt still runs as a graph. Start chat on
-the existing conversation floor, share session/retry handling between interfaces,
-then add prompt-to-graph routing under issue #17. Graph activity can be exposed in
-an optional reasoning view; visualization is not a chat-release prerequisite.
-See [ADR-0010](adr/0010-chat-through-graphs.md) for scope and acceptance journeys.
-
-After the Ratatui/CLI chat interface ships, consider **native Windows CI and
-release builds** as a low-priority portability task. This is a follow-up to chat,
-not an alpha.6 or chat-release requirement; see the deferred item below.
+The [chat plan](adr/0010-chat-through-graphs.md) and prompt routing have since shipped.
 
 Desktop/web interfaces are **tabled indefinitely** by owner direction. Ratatui and
 CLI are the only interface work in scope.
 
-Phases gate scope; nothing ships half-instrumented. Telemetry schemas (journal + MCW) landed in
-Phase 0 precisely so later phases never retrofit observability.
-
-## Phase 0 — Foundation ✅ (this repo state)
+## Phase 0 — Foundation ✅
 
 Workspace scaffold (11 crates), ADRs 0001–0009, MCW + journal protobuf schemas, TOML graph spec
 format with parser + cycle-guard compiler, default conversation graph, CI (fmt/clippy/test on

@@ -39,11 +39,22 @@ pub struct Turn {
     pub started: Instant,
     pub invoker: Arc<dyn ModelInvoker>,
     pub tools: Option<Arc<dyn ToolInvoker>>,
+    pub notebook: Option<Arc<crate::tinybrain::Notebook>>,
     pub approvals: Arc<dyn ApprovalHandler>,
     pub cancellation: Cancellation,
     pub event_tap: Option<EventTap>,
     /// The routing run that selected this graph for the prompt (ADR-0012).
     pub routed_by: Option<String>,
+}
+
+impl Turn {
+    fn executor(&self) -> Executor {
+        let mut executor = Executor::default();
+        if let Some(notebook) = &self.notebook {
+            notebook.install(&mut executor.registry);
+        }
+        executor
+    }
 }
 
 /// The visible boundary history a turn carries, after the context policy
@@ -212,7 +223,7 @@ impl TurnRunner {
             cancellation: self.turn.cancellation.clone(),
             remaining_budget: remaining,
             event_tap: self.turn.event_tap.clone(),
-            ..Default::default()
+            ..self.turn.executor()
         };
         let run_kind = if attempt > 1 {
             wire::RunKind::AutomaticRetry
@@ -390,6 +401,7 @@ mod tests {
             started: Instant::now(),
             invoker,
             tools: None,
+            notebook: None,
             approvals: Arc::new(AutoApprove),
             cancellation: Cancellation::default(),
             event_tap: None,

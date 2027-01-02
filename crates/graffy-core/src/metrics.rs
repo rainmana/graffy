@@ -536,6 +536,16 @@ pub struct MetricsReport {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unobserved_rates_are_absent() {
+        let a = AggregateMetrics::from_rows(&[]);
+        assert_eq!(a.escalation_success_rate, None);
+        assert_eq!(a.baseline_success_rate, None);
+        assert_eq!(a.mean_attempts_to_converge, None);
+        assert_eq!(a.repair_run_passed_rate, None);
+        assert_eq!(a.legacy_mode_nonrecurrence_rate, None);
+    }
+
     fn ev(seq: u64, event: Event) -> wire::RunEvent {
         wire::RunEvent {
             run_id: "run_T".to_owned(),

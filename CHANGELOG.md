@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+### Notebook chat
+
+- CLI and Ratatui chat can query one explicitly selected TinyBrain notebook
+  with `--tinybrain SERVER/ENGAGEMENT_UUID`. Each turn checks the notebook,
+  retrieves up to three original text observations and adds citations before
+  review. [Try it offline](README.md#ask-a-tinybrain-notebook-unreleased).
+
+### Other changes
 
 - Find chats with `graffy sessions`, export delivered conversations with
   `graffy handoff <ID> [--json]`, and follow indexed journal links with
