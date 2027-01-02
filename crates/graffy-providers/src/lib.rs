@@ -26,6 +26,9 @@
 
 pub mod decider;
 pub mod embeddings;
+mod output;
+#[cfg(test)]
+mod test_http;
 
 /// Validate the URL before sending routing inputs, and disclose only its authority.
 fn routing_url(raw: &str, label: &str, key_var: &str) -> Result<(reqwest::Url, String), String> {
@@ -68,6 +71,7 @@ use rig_core::streaming::StreamedAssistantContent;
 
 use graffy_core::error::ModelError;
 use graffy_core::exec::{ModelInvoker, ModelRequest, ModelResponse};
+use output::{AnthropicLimits, OutputPolicy};
 use rig_core::client::{CompletionClient, Nothing};
 use rig_core::completion::CompletionModel;
 use rig_core::completion::message::AssistantContent;
@@ -158,7 +162,8 @@ pub struct RigInvoker {
     progress: ModelProgress,
     bindings: HashMap<String, TierBinding>,
     clients: HashMap<ProviderKind, ClientHandle>,
-    output_limits: HashMap<String, u64>,
+    output_limits: HashMap<String, OutputPolicy>,
+    anthropic_limits: Option<AnthropicLimits>,
 }
 
 impl RigInvoker {
@@ -191,8 +196,8 @@ impl RigInvoker {
         }
 
         let output_limits = bindings
-            .keys()
-            .map(|tier| {
+            .iter()
+            .map(|(tier, binding)| {
                 let key = format!("GRAFFY_MAX_OUTPUT_TOKENS_{}", tier.to_ascii_uppercase());
                 let value = match std::env::var(&key) {
                     Ok(value) => Some(value),
@@ -201,11 +206,14 @@ impl RigInvoker {
                         return Err(ModelError::Provider(format!("{key} must be valid Unicode")));
                     }
                 };
-                Ok((tier.clone(), parse_output_limit(&key, value.as_deref())?))
+                let policy = OutputPolicy::parse(&key, value.as_deref())?;
+                policy.validate(binding.provider, &key)?;
+                Ok((tier.clone(), policy))
             })
             .collect::<Result<HashMap<_, _>, ModelError>>()?;
 
         let mut clients = HashMap::new();
+        let mut anthropic_limits = None;
         for binding in bindings.values() {
             if clients.contains_key(&binding.provider) {
                 continue;
@@ -213,6 +221,7 @@ impl RigInvoker {
             let handle = match binding.provider {
                 ProviderKind::Anthropic => {
                     let key = credential("ANTHROPIC_API_KEY")?;
+                    anthropic_limits = Some(AnthropicLimits::new(&key)?);
                     ClientHandle::Anthropic(anthropic::Client::new(&key).map_err(provider_err)?)
                 }
                 ProviderKind::OpenAi => {
@@ -247,6 +256,7 @@ impl RigInvoker {
             bindings,
             clients,
             output_limits,
+            anthropic_limits,
         })
     }
 
@@ -271,23 +281,11 @@ fn provider_err(err: impl std::fmt::Display) -> ModelError {
     ModelError::Provider(err.to_string())
 }
 
-// An application default, not a claim about every model's capabilities.
-// Each tier can override it to match the bound model.
-const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 4096;
-
-fn parse_output_limit(key: &str, value: Option<&str>) -> Result<u64, ModelError> {
-    match value {
-        None => Ok(DEFAULT_MAX_OUTPUT_TOKENS),
-        Some(value) => value
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| ModelError::Provider(format!("{key} must be a positive integer"))),
-    }
-}
-
-fn output_token_limit(request: &ModelRequest, configured_limit: u64) -> Result<u64, ModelError> {
+fn output_token_limit(
+    request: &ModelRequest,
+    configured_limit: Option<u64>,
+    minimum_output: u64,
+) -> Result<Option<u64>, ModelError> {
     let Some(remaining) = request.remaining_token_budget else {
         return Ok(configured_limit);
     };
@@ -297,13 +295,21 @@ fn output_token_limit(request: &ModelRequest, configured_limit: u64) -> Result<u
     let input_reserve = (request.system.len() as u64)
         .saturating_add(request.prompt.len() as u64)
         .saturating_add(64);
-    if remaining <= input_reserve {
+    let minimum_output = if configured_limit.is_some() {
+        minimum_output
+    } else {
+        1
+    };
+    if remaining.saturating_sub(input_reserve) < minimum_output {
         return Err(ModelError::TokenBudgetExhausted {
             remaining,
             input_reserve,
+            minimum_output,
         });
     }
-    Ok(configured_limit.min(remaining - input_reserve))
+    // Omission is deliberate. A graph budget cannot make a parameter supported.
+    // Usage is still accounted for after the call; omission is not a hard cap.
+    Ok(configured_limit.map(|limit| limit.min(remaining - input_reserve)))
 }
 
 /// Receiving the terminal record establishes usage independently of whether
@@ -344,19 +350,19 @@ impl CompletedStream {
 async fn send_request<M>(
     model: M,
     request: &ModelRequest,
-    output_limit: u64,
+    output_limit: Option<u64>,
     progress: &ModelProgress,
 ) -> Result<CompletedStream, ModelError>
 where
     M: CompletionModel + Clone,
 {
-    let max_tokens = output_token_limit(request, output_limit)?;
+    let max_tokens = output_token_limit(request, output_limit, 1)?;
     let call = progress.begin(&request.purpose);
     let mut response = model
         .completion_request(request.prompt.as_str())
         .preamble(request.system.clone())
         .temperature_opt(request.temperature)
-        .max_tokens(max_tokens)
+        .max_tokens_opt(max_tokens)
         .stream()
         .await
         .map_err(provider_err)?;
@@ -417,8 +423,27 @@ impl ModelInvoker for RigInvoker {
             ModelError::Provider(format!("no client built for {}", binding.provider.name()))
         })?;
 
-        let limit = self.output_limits[&request.tier];
-        let model = &binding.model;
+        // Keep the input preflight ahead of even a metadata request.
+        output_token_limit(request, None, 1)?;
+        let discovered;
+        let (model, limit) = match self.output_limits[&request.tier] {
+            OutputPolicy::Limit(limit) => (binding.model.as_str(), Some(limit)),
+            OutputPolicy::Auto if binding.provider == ProviderKind::Anthropic => {
+                let key = format!(
+                    "GRAFFY_MAX_OUTPUT_TOKENS_{}",
+                    request.tier.to_ascii_uppercase()
+                );
+                discovered = self
+                    .anthropic_limits
+                    .as_ref()
+                    .ok_or_else(|| provider_err("Anthropic metadata client is unavailable"))?
+                    .get(&binding.model, &key)
+                    .await?;
+                (discovered.id.as_str(), Some(discovered.max_tokens))
+            }
+            OutputPolicy::Auto | OutputPolicy::Omit => (binding.model.as_str(), None),
+        };
+        let limit = output_token_limit(request, limit, output::minimum_output(binding.provider))?;
         let started = Instant::now();
         let stream = match client {
             ClientHandle::Anthropic(c) => {
@@ -478,6 +503,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct CappedModel {
         truncated: bool,
+        reject_limit: bool,
+        output_tokens: u64,
         requests: std::sync::Arc<std::sync::Mutex<Vec<rig_core::completion::CompletionRequest>>>,
     }
 
@@ -500,13 +527,13 @@ mod tests {
             use rig_core::streaming::{
                 RawStreamingChoice, StreamFinal, StreamingCompletionResponse,
             };
-            let cap = request
-                .max_tokens
-                .expect("a per-call output cap is required");
+            let cap = request.max_tokens;
             self.requests.lock().unwrap().push(request);
-            if !(1..=4096).contains(&cap) {
+            if (self.reject_limit && cap.is_some())
+                || cap.is_some_and(|cap| !(1..=4096).contains(&cap))
+            {
                 return Err(rig_core::completion::CompletionError::ProviderError(
-                    "this fixture model supports 1..=4096 output tokens".into(),
+                    "output limit rejected by fixture model".into(),
                 ));
             }
             let mut chunks = vec![
@@ -516,7 +543,10 @@ mod tests {
             if !self.truncated {
                 chunks.push(RawStreamingChoice::FinalResponse(StreamFinal::new(
                     "fixture",
-                    Default::default(),
+                    rig_core::completion::Usage {
+                        output_tokens: self.output_tokens,
+                        ..Default::default()
+                    },
                 )));
             }
             Ok(StreamingCompletionResponse::stream(
@@ -527,7 +557,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_run_budget_does_not_become_provider_output_limit() {
+    async fn run_budget_does_not_override_an_explicit_output_limit() {
         let model = CappedModel::default();
         let request = graffy_core::exec::ModelRequest {
             tier: "balanced".into(),
@@ -540,7 +570,7 @@ mod tests {
         let response = super::send_request(
             model.clone(),
             &request,
-            super::DEFAULT_MAX_OUTPUT_TOKENS,
+            Some(4096),
             &ModelProgress::default(),
         )
         .await
@@ -561,15 +591,54 @@ mod tests {
     }
 
     #[test]
-    fn output_cap_configuration_requires_positive_integer() {
+    fn output_cap_configuration_accepts_auto_omit_or_positive_integer() {
+        use super::OutputPolicy;
         let key = "GRAFFY_MAX_OUTPUT_TOKENS_BALANCED";
-        assert_eq!(super::parse_output_limit(key, None).unwrap(), 4096);
-        assert_eq!(super::parse_output_limit(key, Some(" 512 ")).unwrap(), 512);
+        assert_eq!(OutputPolicy::parse(key, None).unwrap(), OutputPolicy::Auto);
+        for (value, expected) in [
+            ("auto", OutputPolicy::Auto),
+            ("omit", OutputPolicy::Omit),
+            (" 512 ", OutputPolicy::Limit(512)),
+        ] {
+            assert_eq!(OutputPolicy::parse(key, Some(value)).unwrap(), expected);
+        }
         for invalid in ["", "0", "-1", "1.5", "nope", "18446744073709551616"] {
-            let error = super::parse_output_limit(key, Some(invalid)).unwrap_err();
+            let error = OutputPolicy::parse(key, Some(invalid)).unwrap_err();
             assert!(error.to_string().contains(key));
             assert!(error.to_string().contains("positive integer"));
         }
+    }
+
+    #[test]
+    fn openai_minimum_is_validated_before_sending_a_budget_clamped_limit() {
+        use super::{OutputPolicy, output_token_limit};
+        let key = "GRAFFY_MAX_OUTPUT_TOKENS_BALANCED";
+        assert!(
+            OutputPolicy::Limit(15)
+                .validate(ProviderKind::OpenAi, key)
+                .unwrap_err()
+                .to_string()
+                .contains("at least 16")
+        );
+        OutputPolicy::Limit(16)
+            .validate(ProviderKind::OpenAi, key)
+            .unwrap();
+        // 75 bytes reserved; 15 remaining cannot satisfy the endpoint's minimum.
+        assert!(matches!(
+            output_token_limit(&request_with_budget(Some(90)), Some(512), 16),
+            Err(graffy_core::error::ModelError::TokenBudgetExhausted {
+                minimum_output: 16,
+                ..
+            })
+        ));
+        assert_eq!(
+            output_token_limit(&request_with_budget(Some(91)), Some(512), 16).unwrap(),
+            Some(16)
+        );
+        assert_eq!(
+            output_token_limit(&request_with_budget(Some(76)), None, 16).unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
@@ -579,7 +648,7 @@ mod tests {
             ..Default::default()
         };
         let progress = ModelProgress::default();
-        let error = super::send_request(model, &request_with_budget(None), 512, &progress)
+        let error = super::send_request(model, &request_with_budget(None), Some(512), &progress)
             .await
             .unwrap_err();
         assert!(
@@ -598,7 +667,7 @@ mod tests {
             super::send_request(
                 model.clone(),
                 &request_with_budget(budget),
-                512,
+                Some(512),
                 &ModelProgress::default(),
             )
             .await
@@ -614,14 +683,14 @@ mod tests {
             let error = super::send_request(
                 model.clone(),
                 &request_with_budget(Some(remaining)),
-                512,
+                Some(512),
                 &ModelProgress::default(),
             )
             .await
             .unwrap_err();
             assert!(
                 matches!(error, graffy_core::error::ModelError::TokenBudgetExhausted {
-                remaining: actual, input_reserve: 75,
+                remaining: actual, input_reserve: 75, minimum_output: 1,
             } if actual == remaining)
             );
             assert!(model.requests.lock().unwrap().is_empty());
@@ -637,7 +706,7 @@ mod tests {
             super::send_request(
                 self.clone(),
                 request,
-                super::DEFAULT_MAX_OUTPUT_TOKENS,
+                (!self.reject_limit).then_some(4096),
                 &ModelProgress::default(),
             )
             .await?
@@ -656,9 +725,10 @@ mod tests {
         let spec_text = include_str!("../../../graphs/conversation.default.toml");
         let spec = GraphSpec::from_toml_str(spec_text).unwrap();
         assert_eq!(spec.policy.budget.max_tokens, Some(200_000));
-        for (budget, status, expected_calls) in [
-            (200_000, wire::RunStatus::Succeeded, 2),
-            (64, wire::RunStatus::BudgetExhausted, 0),
+        for (budget, status, expected_calls, omit, output_tokens) in [
+            (200_000, wire::RunStatus::Succeeded, 2, false, 0),
+            (64, wire::RunStatus::BudgetExhausted, 0, false, 0),
+            (200_000, wire::RunStatus::BudgetExhausted, 1, true, 250_000),
         ] {
             let path = std::env::temp_dir().join(format!(
                 "graffy-provider-{}-{budget}-{}.journal",
@@ -668,7 +738,11 @@ mod tests {
                     .unwrap()
                     .as_nanos(),
             ));
-            let model = CappedModel::default();
+            let model = CappedModel {
+                reject_limit: omit,
+                output_tokens,
+                ..Default::default()
+            };
             let executor = Executor {
                 remaining_budget: RemainingBudget {
                     tokens: Some(budget),
@@ -697,13 +771,17 @@ mod tests {
             );
             let requests = model.requests.lock().unwrap();
             assert_eq!(requests.len(), expected_calls);
-            assert!(requests.iter().all(|r| r.max_tokens == Some(4096)));
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.max_tokens == (!omit).then_some(4096))
+            );
             let events = JournalReader::read_all(&path).unwrap();
             assert!(events.iter().any(|e| matches!(
                 &e.event,
                 Some(wire::run_event::Event::RunFinished(f)) if f.status == status as i32
             )));
-            if status == wire::RunStatus::BudgetExhausted {
+            if status == wire::RunStatus::BudgetExhausted && !omit {
                 assert!(
                     out.notes
                         .iter()
@@ -711,6 +789,162 @@ mod tests {
                 );
             }
             std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn omission_survives_graph_budget_and_still_checks_input_reserve() {
+        for remaining in [None, Some(200_000), Some(76)] {
+            let model = CappedModel {
+                reject_limit: true,
+                ..Default::default()
+            };
+            let response = super::send_request(
+                model.clone(),
+                &request_with_budget(remaining),
+                None,
+                &ModelProgress::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.text.unwrap(), "PASS");
+            assert_eq!(model.requests.lock().unwrap()[0].max_tokens, None);
+        }
+        let model = CappedModel {
+            reject_limit: true,
+            ..Default::default()
+        };
+        let error = super::send_request(
+            model.clone(),
+            &request_with_budget(Some(75)),
+            None,
+            &ModelProgress::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            graffy_core::error::ModelError::TokenBudgetExhausted { .. }
+        ));
+        assert!(model.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn real_sdk_wire_fields_follow_each_provider_and_omission_is_absence() {
+        use super::{ClientHandle, ModelInvoker, OutputPolicy, RigInvoker, TierBinding};
+        use rig_core::client::Nothing;
+        use rig_core::providers::{anthropic, ollama, openai, openrouter, venice};
+        use std::collections::HashMap;
+        for provider in [
+            ProviderKind::OpenAi,
+            ProviderKind::OpenRouter,
+            ProviderKind::Venice,
+            ProviderKind::Ollama,
+            ProviderKind::Anthropic,
+        ] {
+            for policy in [
+                OutputPolicy::Auto,
+                OutputPolicy::Omit,
+                OutputPolicy::Limit(512),
+            ] {
+                let limit = match policy {
+                    OutputPolicy::Limit(n) => Some(n),
+                    _ => None,
+                };
+                if provider == ProviderKind::Anthropic && limit.is_none() {
+                    continue;
+                }
+                let (url, server) = super::test_http::serve(vec![(400, "{}")]);
+                let request = request_with_budget(Some(200_000));
+                let client = match provider {
+                    ProviderKind::OpenAi => ClientHandle::OpenAi(
+                        openai::Client::builder()
+                            .api_key("fixture-key")
+                            .base_url(&url)
+                            .build()
+                            .unwrap(),
+                    ),
+                    ProviderKind::OpenRouter => ClientHandle::OpenRouter(
+                        openrouter::Client::builder()
+                            .api_key("fixture-key")
+                            .base_url(&url)
+                            .build()
+                            .unwrap(),
+                    ),
+                    ProviderKind::Venice => ClientHandle::Venice(
+                        venice::Client::builder()
+                            .api_key("fixture-key")
+                            .base_url(&url)
+                            .build()
+                            .unwrap(),
+                    ),
+                    ProviderKind::Ollama => ClientHandle::Ollama(
+                        ollama::Client::builder()
+                            .api_key(Nothing)
+                            .base_url(&url)
+                            .build()
+                            .unwrap(),
+                    ),
+                    ProviderKind::Anthropic => ClientHandle::Anthropic(
+                        anthropic::Client::builder()
+                            .api_key("fixture-key")
+                            .base_url(&url)
+                            .build()
+                            .unwrap(),
+                    ),
+                };
+                let invoker = RigInvoker {
+                    progress: Default::default(),
+                    bindings: HashMap::from([(
+                        "balanced".into(),
+                        TierBinding {
+                            provider,
+                            model: "fixture-model".into(),
+                        },
+                    )]),
+                    clients: HashMap::from([(provider, client)]),
+                    output_limits: HashMap::from([("balanced".into(), policy)]),
+                    anthropic_limits: None,
+                };
+                let result = invoker.complete(&request).await;
+                assert!(
+                    result.is_err(),
+                    "fixture intentionally rejects after capturing payload"
+                );
+                let requests = server.join().unwrap();
+                let (head, body) = requests[0].split_once("\r\n\r\n").unwrap();
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                let (path, field) = match provider {
+                    ProviderKind::OpenAi => ("/responses", "/max_output_tokens"),
+                    ProviderKind::Anthropic => ("/v1/messages", "/max_tokens"),
+                    ProviderKind::OpenRouter | ProviderKind::Venice => {
+                        ("/chat/completions", "/max_tokens")
+                    }
+                    ProviderKind::Ollama => ("/api/chat", "/options/num_predict"),
+                };
+                assert!(head.starts_with(&format!("POST {path} ")), "{head}");
+                assert_eq!(
+                    body.pointer(field),
+                    limit.map(serde_json::Value::from).as_ref(),
+                    "{provider:?}: {body}"
+                );
+                for absent in [
+                    "max_tokens",
+                    "max_completion_tokens",
+                    "max_output_tokens",
+                    "num_predict",
+                    "temperature",
+                ] {
+                    if format!("/{absent}") != field {
+                        assert!(
+                            body.get(absent).is_none(),
+                            "{provider:?} unexpectedly sent {absent}: {body}"
+                        );
+                    }
+                }
+                assert!(body.pointer("/options/temperature").is_none());
+                assert_eq!(body["stream"], true);
+            }
         }
     }
 }
