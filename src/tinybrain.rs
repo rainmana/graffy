@@ -76,11 +76,6 @@ impl Binding {
         )
     }
 
-    pub fn resume_flags(&self, offline: bool) -> String {
-        let mode = if offline { " --offline" } else { "" };
-        format!(" --tinybrain {}/{}{mode}", self.server, self.engagement)
-    }
-
     pub async fn bind(&self, store: &graffy_memory::Store) -> anyhow::Result<Arc<Notebook>> {
         let record = store.get_mcp_server(&self.server).await?.with_context(|| {
             format!(
@@ -109,6 +104,12 @@ impl Binding {
             tools: Default::default(),
         }))
     }
+}
+
+pub fn resume_flag(binding: Option<&Binding>) -> String {
+    binding
+        .map(|b| format!(" --tinybrain {}/{}", b.server, b.engagement))
+        .unwrap_or_default()
 }
 
 /// A resume must never switch notebooks, silently disable recall, or bypass

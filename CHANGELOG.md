@@ -1,17 +1,20 @@
 # Changelog
 
 ## Unreleased
+### Notebook chat
+
+- CLI and Ratatui chat can query one explicitly selected TinyBrain notebook
+  with `--tinybrain SERVER/ENGAGEMENT_UUID`. Each turn checks the notebook,
+  retrieves up to three original text observations and adds citations before
+  review. [Try it offline](README.md#ask-a-tinybrain-notebook-unreleased).
+
+### Other changes
 
 - Optional output limits now use provider defaults instead of forcing 4,096 on
   every model. Anthropic's required limit is discovered through its Models API.
   `GRAFFY_MAX_OUTPUT_TOKENS_<TIER>` accepts `auto`, `omit`, or a positive integer
   override. Omitted limits leave length to the provider; graph usage accounting
   still applies after the call. See [ADR-0018](docs/adr/0018-provider-output-policy.md).
-
-- CLI and Ratatui chat can query one explicitly selected TinyBrain notebook
-  with `--tinybrain SERVER/ENGAGEMENT_UUID`. Each turn checks the notebook,
-  retrieves up to three original text observations and adds citations before
-  review. [Try it offline](README.md#ask-a-tinybrain-notebook-unreleased).
 
 ## v0.1.0-alpha.8 — first-run setup, grounded chat, and session memory
 

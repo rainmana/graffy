@@ -2,6 +2,8 @@
 
 Locked decisions, in order. An ADR is superseded only by a newer ADR that names it.
 
+For the unreleased notebook integration see [0020 — Read original observations from one TinyBrain notebook](0020-tinybrain-recall.md).
+
 | # | Decision | Status |
 | --- | --- | --- |
 | [0001](0001-rust-single-process.md) | Rust workspace; single-process, single-binary runtime | Accepted |

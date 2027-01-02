@@ -1103,18 +1103,18 @@ async fn chat(
         .await?,
     );
     // Repeat how this chat was started so the printed command resumes it alike.
-    let resume_flags = if let Some(binding) = &binding {
-        binding.resume_flags(offline)
-    } else {
-        match (&graph, route_mode.as_deref()) {
-            (Some(pinned), _) => format!(" --graph \"{pinned}\""),
-            (None, Some(mode @ ("decider" | "graphify" | "embeddings"))) => {
-                format!(" --route={mode}")
-            }
-            (None, Some(_)) => " --route".to_owned(),
-            (None, None) => String::new(),
-        }
+    let mut resume_flags = match (&graph, route_mode.as_deref()) {
+        (Some(pinned), _) => format!(" --graph \"{pinned}\""),
+        (None, Some(mode @ ("decider" | "graphify" | "embeddings"))) => format!(" --route={mode}"),
+        (None, Some(_)) => " --route".to_owned(),
+        (None, None) => String::new(),
     };
+    if let Some(retry) = retry {
+        resume_flags.insert_str(0, &format!(" --retry {retry}"));
+    }
+    if offline {
+        resume_flags.insert_str(0, " --offline");
+    }
     if tui {
         let history = resumed
             .map(|r| r.0)
@@ -1133,7 +1133,10 @@ async fn chat(
         )
         .await?;
         if let Some(id) = session {
-            println!("resume this chat: graffy chat --tui --session {id}{resume_flags}");
+            println!(
+                "resume this chat: graffy chat --tui --session {id}{resume_flags}{}",
+                tinybrain::resume_flag(binding.as_ref())
+            );
         }
         return Ok(());
     }
@@ -1296,7 +1299,10 @@ async fn chat(
     }
     signal_task.abort();
     if let Some(id) = &session {
-        println!("\nresume this chat: graffy chat --session {id}{resume_flags}");
+        println!(
+            "\nresume this chat: graffy chat --session {id}{resume_flags}{}",
+            tinybrain::resume_flag(binding.as_ref())
+        );
     }
     if unreleased > 0 {
         anyhow::bail!("{unreleased} turn(s) released no answer");

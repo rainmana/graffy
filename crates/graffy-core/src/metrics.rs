@@ -424,12 +424,11 @@ pub struct AggregateMetrics {
     pub legacy_mode_nonrecurrence_rate: Option<f64>,
 }
 
-/// Keep an unobserved rate distinct from an observed zero.
-fn ratio(count: u64, total: u64) -> Option<f64> {
-    if total == 0 {
+fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
+    if denominator == 0 {
         return None;
     }
-    Some(count as f64 / total as f64)
+    Some(numerator as f64 / denominator as f64)
 }
 
 impl AggregateMetrics {
@@ -498,11 +497,7 @@ impl AggregateMetrics {
         a.runs_with_escalation = esc_runs;
         a.escalation_success_rate = ratio(esc_succeeded, esc_runs);
         a.baseline_success_rate = ratio(base_succeeded, base_runs);
-        a.mean_escalations_per_run = if a.runs > 0 {
-            escalations_total as f64 / a.runs as f64
-        } else {
-            0.0
-        };
+        a.mean_escalations_per_run = ratio(escalations_total, a.runs).unwrap_or_default();
         let sessions = sessions_from_rows(rows);
         a.sessions = sessions.len() as u64;
         // P0.1: convergence is a property of one external attempt group —

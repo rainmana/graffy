@@ -563,7 +563,7 @@ Use the printed resume command with the same notebook UUID. Opening the
 transcript alone sends no query. Start a new chat to change notebooks or
 return to ordinary chat. This mode excludes `--route` and `--graph` and
 ignores `GRAFFY_RESEARCH_TOOL`. No TinyBrain writes are requested.
-See [ADR-0019](docs/adr/0019-tinybrain-recall.md).
+See [ADR-0020](docs/adr/0020-tinybrain-recall.md).
 
 ## TUI controls
 

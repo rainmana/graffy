@@ -1,9 +1,8 @@
 # graffy roadmap
 
-> Canonical TODO tracking lives in [GitHub Issues](https://github.com/rainmana/graffy/issues). This file keeps design
-> breadcrumbs for tabled ideas; when picking up work, check Issues first.
+Track individual tasks in [GitHub Issues](https://github.com/rainmana/graffy/issues).
 
-## After alpha.8
+## Release targets
 
 [Alpha.8](https://github.com/rainmana/graffy/releases/tag/v0.1.0-alpha.8)
 shipped graph-backed CLI and Ratatui chat, routing, read-only MCP research,
@@ -13,7 +12,7 @@ for what has shipped and what is still unreleased.
 
 1. **Alpha.9 · Evidence-backed notebook chat.** Keep provider defaults and
    required output limits accurate, stop retries that repeat the same draft
-   and review, and support optional [read-only TinyBrain recall](adr/0019-tinybrain-recall.md).
+   and review, and support optional [read-only TinyBrain recall](adr/0020-tinybrain-recall.md).
    Verify scope, source bytes and citations in both interfaces. A request
    without usable evidence must explain why no answer was released.
 2. **Alpha.10 · Durable memory.** Add explicit snapshot handoffs with omissions
@@ -34,13 +33,13 @@ distribution follow-up. Test extracted archives on a clean Windows runner.
 Desktop/web interfaces are **tabled indefinitely** by owner direction. Ratatui and
 CLI are the only interface work in scope.
 
-Phases gate scope; nothing ships half-instrumented. Telemetry schemas (journal + MCW) landed in
-Phase 0 precisely so later phases never retrofit observability.
+The dated sections below record earlier plans.
 
-## Historical plan
+## Current next steps (2026-10-17)
 
-The phases below record the original design. The [release audit](RELEASE-READINESS.md)
-tracks earlier reliability and MCW work.
+The [release audit](RELEASE-READINESS.md) tracked alpha.6 reliability and
+MCW work. The [chat plan](adr/0010-chat-through-graphs.md) and prompt routing
+have since shipped. The phases below record the original design.
 
 ## Phase 0 — Foundation ✅
 

@@ -132,7 +132,7 @@ core live path is still rough. Distribution is deliberately last.
 - **P0 — make the live path trustworthy.** Keep provider settings, retry
   limits, approval, cancellation and delivery checks green. Verify the
   released TinyBrain server against a disposable notebook in both interfaces.
-- **P1 — make recall auditable.** Follow the [roadmap](docs/ROADMAP.md#after-alpha8)
+- **P1 — make recall auditable.** Follow the [roadmap](docs/ROADMAP.md#release-targets)
   for scoped handoffs and portable journal bundles (#6).
 - **P2 — evaluate execution.** Measure repair convergence (#1), critique
   quality (#2), human calibration (#4) and cost (#5).
@@ -167,11 +167,11 @@ critical path.
 
 ## Where the project is (after alpha.8)
 
-See [the roadmap](docs/ROADMAP.md#after-alpha8) for the current milestones
+See [the roadmap](docs/ROADMAP.md#release-targets) for the current milestones
 and [the changelog](CHANGELOG.md) for the release boundary. Terminal chat,
 routing, setup, research, live progress and verified compaction shipped in
 alpha.8. Read-only TinyBrain chat is described in
-[ADR-0019](docs/adr/0019-tinybrain-recall.md).
+[ADR-0020](docs/adr/0020-tinybrain-recall.md).
 
 - Runtime, journals, provider adapters, MCP facades, graphification, store and
   Ratatui inspection work. The graph loop is serial; general branch/join scheduling

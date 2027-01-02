@@ -258,7 +258,7 @@ fn tinybrain_search_retrieves_and_links_only_verified_originals() {
     assert!(output.status.success(), "{}", err(&output));
     let stdout = out(&output);
     assert!(stdout.contains("Search limit reached"));
-    assert!(stdout.contains(&format!("--tinybrain {NOTEBOOK} --offline")));
+    assert!(stdout.contains(&format!("--offline --tinybrain {NOTEBOOK}")));
     assert!(!stdout.contains("content_base64"));
     let runs = home.runs();
     assert_eq!(runs.len(), 2);
@@ -333,9 +333,22 @@ fn tinybrain_search_retrieves_and_links_only_verified_originals() {
         assert!(err(&blocked).contains("TinyBrain"));
         assert!(!out(&blocked).contains("closed Thursday"));
     }
-    let resumed = home.chat(&["--session", session, "--tinybrain", NOTEBOOK], "/quit\n");
+    let resumed = home.chat(
+        &[
+            "--session",
+            session,
+            "--retry",
+            "auto",
+            "--tinybrain",
+            NOTEBOOK,
+        ],
+        "/quit\n",
+    );
     assert!(resumed.status.success(), "{}", err(&resumed));
     assert!(out(&resumed).contains("closed Thursday"));
+    assert!(out(&resumed).contains(&format!(
+        "chat --session {session} --offline --retry auto --tinybrain {NOTEBOOK}"
+    )));
     assert_eq!(home.runs().len(), 2);
 }
 
@@ -439,6 +452,8 @@ fn session_of(o: &Output) -> String {
         .lines()
         .find_map(|l| l.strip_prefix("resume this chat: graffy chat --session "))
         .expect("chat prints how to resume")
+        .strip_suffix(" --offline")
+        .expect("the resume command preserves offline mode")
         .to_owned()
 }
 
@@ -832,7 +847,7 @@ fn routed_chat_runs_the_router_as_its_own_journaled_run() {
         .unwrap()
         .to_owned();
     assert!(session.ends_with(" --route"), "{session}");
-    let id = session.trim_end_matches(" --route");
+    let id = session.strip_suffix(" --offline --route").unwrap();
     let resumed = h.chat(&["--session", id, "--route"], "");
     assert_eq!(out(&resumed).matches("human> ").count(), 4);
 
